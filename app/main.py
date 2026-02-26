@@ -1421,6 +1421,17 @@ Keep it professional and readable. No background colors unless specifically requ
                 pass
 
 
+# === EXTENSIÓN EVENT TIMELINE RENDERING (NO MODIFICAR CÓDIGO EXISTENTE) ===
+try:
+    from event_render_engine.endpoint import integrate_with_existing_app
+    app = integrate_with_existing_app(app)
+    print("✅ Event Timeline Rendering extension loaded successfully")
+except ImportError as e:
+    print(f"⚠️ Event Timeline Rendering extension not loaded: {e}")
+except Exception as e:
+    print(f"⚠️ Error loading Event Timeline Rendering extension: {e}")
+
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=5000)
