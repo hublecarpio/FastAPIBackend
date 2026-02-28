@@ -14,18 +14,21 @@ from .timeline_models import (
 
 class FFmpegGraphBuilder:
     """Construye comandos filter_complex para FFmpeg basados en timeline"""
-    
+
     def __init__(self, base_video_path: str, audio_path: Optional[str] = None):
         self.base_video_path = base_video_path
         self.audio_path = audio_path
-        self.video_streams = []  # Lista de streams de video procesados
-        self.audio_streams = []  # Lista de streams de audio
-        self.filter_chains = []  # Cadenas de filtros
-        self.input_count = 0     # Contador de inputs
-        self.stream_count = 0    # Contador de streams
-        
+        self.filter_chains = []
+        self.stream_count = 0
+        # Orden de inputs: [video_base, audio?, imagen1, imagen2, ...]
+        self.input_paths: List[str] = [base_video_path]
+        if audio_path:
+            self.input_paths.append(audio_path)
+        self.input_count = len(self.input_paths)
+
     def _add_input(self, file_path: str, is_video: bool = True) -> str:
-        """Agrega un input y retorna su referencia"""
+        """Agrega un input (ej. imagen) y retorna su referencia [N:v]."""
+        self.input_paths.append(file_path)
         self.input_count += 1
         stream_type = "v" if is_video else "a"
         return f"[{self.input_count - 1}:{stream_type}]"
@@ -99,12 +102,11 @@ class FFmpegGraphBuilder:
         centisecs = int((secs - int(secs)) * 100)
         return f"{hours}:{minutes:02d}:{int(secs):02d}.{centisecs:02d}"
     
-    def build_image_overlay_filter(self, event: ImageOverlayEvent, 
-                                  video_input: str) -> Tuple[str, str]:
-        """Construye filtro para overlay de imágenes con animaciones"""
+    def build_image_overlay_filter(self, event: ImageOverlayEvent, video_input: str) -> Tuple[str, str]:
+        """Construye filtro para overlay de imágenes. Requiere asset_path (timeline ya resuelto desde URLs)."""
         stream_ref = self._create_stream_ref("overlay")
-        
-        # Validar que la imagen existe
+        if not event.asset_path:
+            raise ValueError("image_overlay debe tener asset_path resuelto (usar asset_index en request y asset_urls)")
         image_path = Path(event.asset_path)
         if not image_path.exists():
             raise ValueError(f"Imagen no encontrada: {event.asset_path}")
@@ -292,41 +294,29 @@ class FFmpegGraphBuilder:
         
         return filter_complex, output_stream, temp_files
     
-    def build_ffmpeg_command(self, timeline: TimelineRequest, 
-                            output_path: str) -> Tuple[List[str], List[str]]:
+    def build_ffmpeg_command(self, timeline: TimelineRequest, output_path: str) -> Tuple[List[str], List[str]]:
         """
-        Construye el comando FFmpeg completo
+        Construye el comando FFmpeg completo. Incluye todos los -i (video, audio, imágenes).
         Retorna: (args_list, temp_files_list)
         """
-        # Construir grafo
         filter_complex, output_stream, temp_files = self.build_complete_graph(timeline)
-        
-        # Construir comando FFmpeg
-        args = [
-            "ffmpeg",
-            "-y",  # Sobrescribir sin preguntar
-            "-i", self.base_video_path,
-        ]
-        
-        # Agregar audio si se especifica
-        if self.audio_path:
-            args.extend(["-i", self.audio_path])
-            audio_mapping = f"-map {self.input_count}:a"
-        else:
-            audio_mapping = "-map 0:a"
-        
-        # Agregar filter_complex
+
+        # Todos los inputs en orden: video, audio?, imágenes
+        args = ["ffmpeg", "-y"]
+        for p in self.input_paths:
+            args.extend(["-i", p])
+
+        audio_map = "-map 1:a" if self.audio_path else "-map 0:a"
         args.extend([
             "-filter_complex", filter_complex,
             "-map", output_stream.strip("[]") + ":v",
-            audio_mapping,
+            audio_map,
             "-c:v", "libx264",
             "-preset", "medium",
             "-crf", "23",
             "-c:a", "aac",
             "-b:a", "192k",
             "-shortest",
-            output_path
+            output_path,
         ])
-        
         return args, temp_files

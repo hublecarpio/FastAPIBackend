@@ -1,103 +1,163 @@
 """
-Renderer principal para Event Timeline Rendering
-Ejecuta FFmpeg con filter_complex generado dinámicamente.
+Renderer principal para Event Timeline Rendering.
+Integrado con pipeline por URLs: descarga base_video_url, audio_url y asset_urls
+a directorio temporal, ejecuta FFmpeg y guarda el resultado en output.
 """
 
 import subprocess
-import tempfile
 import shutil
+import os
+import requests
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, Optional, Tuple, List
 import uuid
-import json
 
-from .timeline_models import RenderRequest, TimelineRequest
+from .timeline_models import (
+    RenderRequest,
+    TimelineRequest,
+    ImageOverlayEvent,
+    SubtitleEvent,
+    BlurEffectEvent,
+    ColorFilterEvent,
+)
 from .ffmpeg_graph_builder import FFmpegGraphBuilder
+
+DOWNLOAD_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
+}
+
+
+def _download_file(url: str, dest_path: Path, timeout: int = 120) -> Path:
+    """Descarga un archivo desde URL al path indicado. Retorna el path."""
+    response = requests.get(url, headers=DOWNLOAD_HEADERS, timeout=timeout, stream=True)
+    response.raise_for_status()
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(dest_path, "wb") as f:
+        for chunk in response.iter_content(chunk_size=8192):
+            f.write(chunk)
+    if dest_path.stat().st_size < 100:
+        raise ValueError(f"Descarga demasiado pequeña para {url}")
+    return dest_path
+
+
+def _extension_from_url(url: str) -> str:
+    """Extrae extensión desde URL (ej. .mp4, .png). Por defecto .bin."""
+    path = url.split("?")[0]
+    ext = os.path.splitext(path)[1].lower()
+    return ext if ext else ".bin"
 
 
 class EventRenderer:
-    """Renderer principal para eventos timeline"""
-    
+    """Renderer principal para eventos timeline. Acepta URLs y descarga a temporal."""
+
     def __init__(self, output_dir: Path, temp_dir: Path):
         self.output_dir = output_dir
         self.temp_dir = temp_dir
         self.output_dir.mkdir(exist_ok=True)
         self.temp_dir.mkdir(exist_ok=True)
-    
+
     def render_timeline(self, request: RenderRequest) -> Dict[str, Any]:
         """
-        Renderiza un video basado en timeline de eventos
-        Retorna diccionario con resultados
+        Descarga base_video_url, audio_url y asset_urls a temporal, resuelve timeline
+        (asset_index -> paths locales) y ejecuta FFmpeg. Resultado en output_dir.
         """
-        # Crear sesión temporal única
         session_id = str(uuid.uuid4())
         session_dir = self.temp_dir / session_id
         session_dir.mkdir(parents=True, exist_ok=True)
-        
+        temp_files: List[str] = []
+
         try:
-            # Validar paths
-            base_video_path = Path(request.base_video_path)
-            if not base_video_path.exists():
-                raise ValueError(f"Video base no encontrado: {base_video_path}")
-            
-            audio_path = Path(request.audio_path) if request.audio_path else None
-            if audio_path and not audio_path.exists():
-                raise ValueError(f"Audio no encontrado: {audio_path}")
-            
-            # Generar nombre de output
+            # 1) Descargar video base
+            base_ext = _extension_from_url(str(request.base_video_url))
+            if base_ext not in (".mp4", ".mov", ".mkv", ".webm"):
+                base_ext = ".mp4"
+            base_video_path = session_dir / f"base_video{base_ext}"
+            _download_file(str(request.base_video_url), base_video_path)
+
+            # 2) Descargar audio opcional
+            audio_path: Optional[Path] = None
+            if request.audio_url:
+                audio_ext = _extension_from_url(str(request.audio_url))
+                if audio_ext not in (".mp3", ".m4a", ".wav", ".aac", ".ogg"):
+                    audio_ext = ".mp3"
+                audio_path = session_dir / f"audio{audio_ext}"
+                _download_file(str(request.audio_url), audio_path, timeout=60)
+
+            # 3) Descargar assets (imágenes para overlays)
+            asset_urls = request.asset_urls or []
+            asset_paths: List[Path] = []
+            for i, url in enumerate(asset_urls):
+                ext = _extension_from_url(str(url))
+                if ext not in (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"):
+                    ext = ".png"
+                path = session_dir / f"asset_{i}{ext}"
+                _download_file(str(url), path, timeout=30)
+                asset_paths.append(path)
+
+            # 4) Resolver timeline: eventos con asset_index -> asset_path local
+            resolved_events = []
+            for event in request.timeline.events:
+                if isinstance(event, ImageOverlayEvent) and event.asset_index is not None:
+                    if event.asset_index >= len(asset_paths):
+                        raise ValueError(
+                            f"asset_index {event.asset_index} fuera de rango (asset_urls tiene {len(asset_paths)} elementos)"
+                        )
+                    d = getattr(event, "model_dump", event.dict)()
+                    d["asset_path"] = str(asset_paths[event.asset_index])
+                    d["asset_index"] = None
+                    resolved_events.append(ImageOverlayEvent(**d))
+                else:
+                    resolved_events.append(event)
+
+            resolved_timeline = TimelineRequest(
+                duration=request.timeline.duration,
+                events=resolved_events,
+            )
+
+            # 5) Nombre de salida y path
             if request.output_name:
                 output_filename = f"{request.output_name}.mp4"
             else:
                 output_filename = f"event_render_{session_id[:8]}.mp4"
-            
             output_path = self.output_dir / output_filename
-            
-            # Construir grafo FFmpeg
+
+            # 6) Construir y ejecutar FFmpeg
             builder = FFmpegGraphBuilder(
                 base_video_path=str(base_video_path),
-                audio_path=str(audio_path) if audio_path else None
+                audio_path=str(audio_path) if audio_path else None,
             )
-            
-            # Generar comando FFmpeg
-            ffmpeg_args, temp_files = builder.build_ffmpeg_command(
-                timeline=request.timeline,
-                output_path=str(output_path)
+            ffmpeg_args, ass_temp_files = builder.build_ffmpeg_command(
+                timeline=resolved_timeline,
+                output_path=str(output_path),
             )
-            
-            # Ejecutar FFmpeg
+            temp_files.extend(ass_temp_files)
+
             result = self._run_ffmpeg(ffmpeg_args, session_dir)
-            
+
             if result["success"]:
-                # Verificar que el output fue creado
                 if not output_path.exists():
                     raise ValueError("FFmpeg ejecutó pero no creó archivo de output")
-                
-                # Calcular duración real
                 duration = self._get_video_duration(output_path)
-                
                 return {
                     "status": "success",
                     "path": str(output_path),
                     "filename": output_filename,
                     "duration": duration,
                     "session_id": session_id,
-                    "ffmpeg_command": " ".join(ffmpeg_args),
-                    "temp_files_count": len(temp_files)
+                    "download_url": f"/videos/{output_filename}",
                 }
             else:
                 raise RuntimeError(f"FFmpeg failed: {result['error']}")
-                
+
         except Exception as e:
-            # Limpiar en caso de error
             self._cleanup_session(session_dir)
             raise e
         finally:
-            # Limpiar archivos temporales ASS
             for temp_file in temp_files:
                 try:
                     if Path(temp_file).exists():
                         Path(temp_file).unlink()
-                except:
+                except Exception:
                     pass
     
     def _run_ffmpeg(self, args: list, session_dir: Path) -> Dict[str, Any]:
@@ -179,46 +239,54 @@ class EventRenderer:
         except:
             pass
     
-    def validate_timeline(self, timeline: TimelineRequest) -> Dict[str, Any]:
-        """Valida timeline sin renderizar"""
+    def validate_timeline(
+        self,
+        timeline: TimelineRequest,
+        asset_urls_count: int = 0,
+    ) -> Dict[str, Any]:
+        """Valida timeline sin renderizar. asset_urls_count: número de asset_urls cuando se usa asset_index."""
         errors = []
         warnings = []
-        
-        # Validar duración consistente
+
         for i, event in enumerate(timeline.events):
             if event.end > timeline.duration:
-                errors.append(f"Evento {i} termina en {event.end}s pero duración total es {timeline.duration}s")
-            
-            # Validar overlays de imagen
-            if hasattr(event, 'asset_path'):
-                asset_path = Path(getattr(event, 'asset_path'))
-                if not asset_path.exists():
-                    errors.append(f"Evento {i}: Asset no encontrado: {asset_path}")
-        
-        # Validar superposiciones de tiempo (warning, no error)
-        events_by_time = []
-        for i, event in enumerate(timeline.events):
-            events_by_time.append((event.start, event.end, i, event.type))
-        
+                errors.append(
+                    f"Evento {i} termina en {event.end}s pero duración total es {timeline.duration}s"
+                )
+
+            if isinstance(event, ImageOverlayEvent):
+                if event.asset_index is not None:
+                    if event.asset_index >= asset_urls_count:
+                        errors.append(
+                            f"Evento {i}: asset_index {event.asset_index} fuera de rango "
+                            f"(asset_urls tiene {asset_urls_count} elementos)"
+                        )
+                elif event.asset_path:
+                    if not Path(event.asset_path).exists():
+                        errors.append(f"Evento {i}: Asset no encontrado: {event.asset_path}")
+
+        events_by_time = [
+            (event.start, event.end, i, event.type)
+            for i, event in enumerate(timeline.events)
+        ]
         events_by_time.sort()
-        
+
         for j in range(1, len(events_by_time)):
-            prev_start, prev_end, prev_idx, prev_type = events_by_time[j-1]
+            prev_start, prev_end, prev_idx, prev_type = events_by_time[j - 1]
             curr_start, curr_end, curr_idx, curr_type = events_by_time[j]
-            
             if curr_start < prev_end:
                 overlap = prev_end - curr_start
                 warnings.append(
                     f"Eventos {prev_idx}({prev_type}) y {curr_idx}({curr_type}) "
-                    f"se superponen {overlap:.2f}s ({prev_start}-{prev_end} vs {curr_start}-{curr_end})"
+                    f"se superponen {overlap:.2f}s"
                 )
-        
+
         return {
             "valid": len(errors) == 0,
             "errors": errors,
             "warnings": warnings,
             "event_count": len(timeline.events),
-            "duration": timeline.duration
+            "duration": timeline.duration,
         }
 
 

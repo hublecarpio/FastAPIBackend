@@ -1429,6 +1429,29 @@ try:
 except Exception as e:
     print(f"Event Render Engine not loaded: {e}")
 
+# === PLANNER API (genera timeline + asset_prompts desde karaoke) ===
+try:
+    from planner_engine.endpoint import router as planner_router
+    app.include_router(planner_router)
+    print("Planner API loaded")
+except Exception as e:
+    print(f"Planner API not loaded: {e}")
+
+# === ASSET ENGINE (genera imagenes con Gemini desde asset_prompts) ===
+try:
+    from asset_engine.endpoint import router as asset_router
+    app.include_router(asset_router)
+    print("Asset Engine loaded")
+except Exception as e:
+    print(f"Asset Engine not loaded: {e}")
+
+# === ORCHESTRATOR (pipeline end-to-end) ===
+try:
+    from orchestrator_engine.endpoint import router as orchestrator_router
+    app.include_router(orchestrator_router)
+except Exception:
+    pass
+
 
 if __name__ == "__main__":
     import uvicorn

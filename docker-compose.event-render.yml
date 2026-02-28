@@ -1,0 +1,23 @@
+version: '3.8'
+
+services:
+  video-generator-event-render:
+    image: iamhuble/video-generator-api:event-render
+    container_name: video_api_event_render
+    ports:
+      - "5001:5000"
+    volumes:
+      - ./output:/app/output
+      - ./temp:/app/temp
+      - ./attached_assets:/app/attached_assets
+      - /tmp/test_videos:/test_videos:ro
+    environment:
+      - PYTHONUNBUFFERED=1
+      - TZ=America/Lima
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s

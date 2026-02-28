@@ -1,0 +1,77 @@
+"""
+Modelos Pydantic v2 para el Planner API.
+Input: palabras con start/end (respuesta tipo karaoke).
+Output: asset_prompts + timeline compatible con event_render_engine.
+"""
+
+from typing import List, Any, Literal, Union, Optional
+from pydantic import BaseModel, Field, model_validator
+
+
+# --- Input (respuesta del karaoke) ---
+
+
+class KaraokeWord(BaseModel):
+    """Una palabra con timing (como las que devuelve generate_karaoke_subtitles)."""
+    word: str = Field(..., min_length=1, description="Texto de la palabra")
+    start: float = Field(..., ge=0, description="Inicio en segundos")
+    end: float = Field(..., ge=0, description="Fin en segundos")
+
+    @staticmethod
+    def from_overlay(overlay: dict) -> "KaraokeWord":
+        """Construye desde un overlay típico del karaoke (text, start, end)."""
+        return KaraokeWord(
+            word=overlay.get("text", overlay.get("word", "")).strip(),
+            start=float(overlay["start"]),
+            end=float(overlay["end"]),
+        )
+
+
+class GenerateTimelineRequest(BaseModel):
+    """
+    Entrada: lista de palabras con start/end (como la respuesta del karaoke).
+    Si se envía 'overlays' (respuesta cruda del karaoke), se convierte a 'words' internamente.
+    """
+    words: List[KaraokeWord] = Field(..., min_length=1, description="Palabras con timing")
+
+    @model_validator(mode="before")
+    @classmethod
+    def words_from_overlays(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        words = data.get("words")
+        overlays = data.get("overlays")
+        if not words and overlays:
+            data = {
+                **data,
+                "words": [KaraokeWord.from_overlay(o).model_dump() for o in overlays],
+            }
+        return data
+
+
+# --- Output: asset_prompts + timeline ---
+
+
+class AssetPrompt(BaseModel):
+    """Prompt sugerido para generar un asset (imagen/B-roll) en un intervalo."""
+    prompt: str = Field(..., description="Texto del prompt para generación de imagen")
+    start: float = Field(..., ge=0, description="Inicio en segundos")
+    end: float = Field(..., ge=0, description="Fin en segundos")
+
+
+class TimelinePart(BaseModel):
+    """Timeline compatible con event_render_engine (duration + events)."""
+    duration: float = Field(..., gt=0, description="Duración total en segundos")
+    events: List[dict] = Field(default_factory=list, description="Eventos (subtitle, image_overlay, etc.)")
+
+
+class GenerateTimelineResponse(BaseModel):
+    """
+    Salida del planner: prompts por índice y timeline listo para event_render.
+    Los image_overlay usan asset_index 0, 1, 2... en el mismo orden que asset_prompts.
+    """
+    asset_prompts: List[AssetPrompt] = Field(
+        default_factory=list,
+        description="Prompts sugeridos para cada asset (orden = asset_index)",
+    )
+    timeline: TimelinePart = Field(..., description="Timeline con subtítulos e image_overlay con asset_index")

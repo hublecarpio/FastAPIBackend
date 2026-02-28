@@ -1,11 +1,10 @@
 """
 Modelos Pydantic para Event Timeline Rendering
-Completamente aislado de los modelos existentes.
+Integrado con el pipeline basado en URLs (base_video_url, audio_url, asset_urls).
 """
 
 from typing import List, Optional, Literal, Union
-from pydantic import BaseModel, Field, validator
-from pathlib import Path
+from pydantic import BaseModel, Field, field_validator, model_validator, HttpUrl
 
 
 class TimelineEvent(BaseModel):
@@ -13,11 +12,12 @@ class TimelineEvent(BaseModel):
     type: str
     start: float = Field(..., ge=0, description="Tiempo de inicio en segundos")
     end: float = Field(..., ge=0, description="Tiempo de fin en segundos")
-    
-    @validator('end')
-    def validate_end_after_start(cls, v, values):
-        if 'start' in values and v <= values['start']:
-            raise ValueError('end debe ser mayor que start')
+
+    @field_validator("end")
+    @classmethod
+    def validate_end_after_start(cls, v, info):
+        if info.data.get("start") is not None and v <= info.data["start"]:
+            raise ValueError("end debe ser mayor que start")
         return v
 
 
@@ -29,15 +29,16 @@ class SubtitleEvent(TimelineEvent):
     x: Union[int, Literal["left", "center", "right"]] = "center"
     y: int = Field(100, ge=0, le=1080, description="Posición Y (0-1080)")
     font_size: int = Field(40, ge=10, le=100)
-    font_color: str = Field("#FFFFFF", regex="^#[0-9A-Fa-f]{6}$")
-    background_color: Optional[str] = Field(None, regex="^#[0-9A-Fa-f]{6}$")
+    font_color: str = Field("#FFFFFF", pattern="^#[0-9A-Fa-f]{6}$")
+    background_color: Optional[str] = Field(None, pattern="^#[0-9A-Fa-f]{6}$")
     background_opacity: float = Field(0.7, ge=0, le=1)
 
 
 class ImageOverlayEvent(TimelineEvent):
-    """Evento de overlay de imagen con animaciones"""
+    """Evento de overlay de imagen con animaciones. Usar asset_index para URLs (índice en asset_urls) o asset_path para ruta local."""
     type: Literal["image_overlay"] = "image_overlay"
-    asset_path: str = Field(..., description="Ruta al archivo de imagen")
+    asset_path: Optional[str] = Field(None, description="Ruta local al archivo de imagen (cuando no se usa asset_index)")
+    asset_index: Optional[int] = Field(None, ge=0, description="Índice en asset_urls del request (0-based)")
     x: Union[int, Literal["left", "center", "right"]] = "center"
     y: Union[int, Literal["top", "center", "bottom"]] = "center"
     width: Optional[int] = Field(None, ge=1, description="Ancho en píxeles")
@@ -45,6 +46,15 @@ class ImageOverlayEvent(TimelineEvent):
     opacity: float = Field(1.0, ge=0, le=1, description="Opacidad (0-1)")
     animation: Optional[Literal["pop", "fade", "slide_in", "none"]] = "none"
     scale_factor: float = Field(1.0, ge=0.1, le=5.0, description="Factor de escala para animaciones")
+
+    @model_validator(mode="after")
+    def asset_path_or_index(self):
+        path, idx = self.asset_path, self.asset_index
+        if (path is None or path == "") and idx is None:
+            raise ValueError("Debe especificar asset_path o asset_index")
+        if path and idx is not None:
+            raise ValueError("Especifique solo asset_path o asset_index, no ambos")
+        return self
 
 
 class BlurEffectEvent(TimelineEvent):
@@ -72,38 +82,20 @@ class TimelineRequest(BaseModel):
         description="Lista de eventos en la línea de tiempo"
     )
     
-    @validator('duration')
-    def validate_duration_consistency(cls, v, values):
-        if 'events' in values:
-            for event in values['events']:
-                if event.end > v:
-                    raise ValueError(f'Evento termina en {event.end}s pero duración total es {v}s')
+    @field_validator("duration")
+    @classmethod
+    def validate_duration_consistency(cls, v, info):
+        events = info.data.get("events") or []
+        for event in events:
+            if event.end > v:
+                raise ValueError(f"Evento termina en {event.end}s pero duración total es {v}s")
         return v
 
 
 class RenderRequest(BaseModel):
-    """Request para el endpoint de renderizado"""
-    base_video_path: str = Field(..., description="Ruta al video base")
-    audio_path: Optional[str] = Field(None, description="Ruta al audio (opcional, reemplaza audio original)")
+    """Request para el endpoint de renderizado. Usa URLs; los archivos se descargan a temporal automáticamente."""
+    base_video_url: HttpUrl = Field(..., description="URL del video base")
+    audio_url: Optional[HttpUrl] = Field(None, description="URL del audio (opcional, reemplaza audio del video)")
+    asset_urls: Optional[List[HttpUrl]] = Field(None, description="URLs de imágenes para image_overlay (se referencian por asset_index en eventos)")
     timeline: TimelineRequest = Field(..., description="Timeline con eventos")
-    output_name: Optional[str] = Field(None, description="Nombre personalizado del output")
-    
-    @validator('base_video_path')
-    def validate_video_exists(cls, v):
-        path = Path(v)
-        if not path.exists():
-            raise ValueError(f'Video base no encontrado: {v}')
-        if not path.is_file():
-            raise ValueError(f'Ruta no es un archivo: {v}')
-        return v
-    
-    @validator('audio_path')
-    def validate_audio_exists(cls, v):
-        if v is None:
-            return v
-        path = Path(v)
-        if not path.exists():
-            raise ValueError(f'Audio no encontrado: {v}')
-        if not path.is_file():
-            raise ValueError(f'Ruta no es un archivo: {v}')
-        return v
+    output_name: Optional[str] = Field(None, description="Nombre personalizado del output (sin extensión)")

@@ -20,6 +20,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app/ ./app/
 COPY event_render_engine/ ./event_render_engine/
+COPY planner_engine/ ./planner_engine/
+COPY asset_engine/ ./asset_engine/
+COPY orchestrator_engine/ ./orchestrator_engine/
 
 RUN mkdir -p output temp
 

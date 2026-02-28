@@ -4,10 +4,10 @@ Diseñado para ser importado e integrado en el app/main.py existente
 sin modificar código actual.
 """
 
-from fastapi import APIRouter, HTTPException, BackgroundTasks
+from fastapi import APIRouter, HTTPException
 from pathlib import Path
 import uuid
-import json
+import threading
 
 from .timeline_models import RenderRequest
 from .event_renderer import create_renderer_from_existing_dirs
@@ -20,27 +20,24 @@ jobs_store = {}
 
 
 @router.post("/render_event_video/")
-async def render_event_video(
-    request: RenderRequest,
-    background_tasks: BackgroundTasks
-):
+async def render_event_video(request: RenderRequest):
     """
-    Renderiza un video basado en timeline de eventos usando FFmpeg filter_complex
-    
-    - **base_video_path**: Ruta al video base (debe existir en el sistema de archivos)
-    - **audio_path**: Ruta opcional al audio (reemplaza audio original)
-    - **timeline**: JSON con eventos y duración total
-    - **output_name**: Nombre opcional para el archivo de salida
-    
-    Retorna job_id para monitoreo asíncrono
+    Motor de composición dinámica integrado con el pipeline por URLs.
+
+    - **base_video_url**: URL del video base (se descarga a temporal)
+    - **audio_url**: URL opcional del audio (reemplaza el audio del video)
+    - **asset_urls**: Lista de URLs de imágenes para overlays (se referencian por asset_index en eventos)
+    - **timeline**: Duración y eventos (subtitle, image_overlay con asset_index, blur_effect, color_filter)
+    - **output_name**: Nombre opcional del archivo de salida (sin extensión)
+
+    Los archivos se descargan automáticamente; el resultado se guarda en /app/output y se sirve en /videos/{filename}.
+    Retorna job_id para consultar estado (GET /event_render/jobs/{job_id}).
     """
     try:
-        # Crear job ID (mismo patrón que sistema existente)
         job_id = str(uuid.uuid4())
-        
-        # Validar timeline
         renderer = create_renderer_from_existing_dirs()
-        validation = renderer.validate_timeline(request.timeline)
+        asset_urls_count = len(request.asset_urls or [])
+        validation = renderer.validate_timeline(request.timeline, asset_urls_count=asset_urls_count)
         
         if not validation["valid"]:
             raise HTTPException(
@@ -55,19 +52,18 @@ async def render_event_video(
         # Inicializar job en almacenamiento
         jobs_store[job_id] = {
             "status": "processing",
-            "request": request.dict(),
+            "request": getattr(request, "model_dump", request.dict)(),
             "validation": validation,
             "result": None,
             "error": None
         }
         
-        # Ejecutar en background (mismo patrón que sistema existente)
-        background_tasks.add_task(
-            _process_render_job,
-            job_id,
-            request,
-            renderer
+        # Ejecutar en thread para no bloquear el event loop (igual que concat_videos)
+        thread = threading.Thread(
+            target=_run_render_job_sync,
+            args=(job_id, request, renderer),
         )
+        thread.start()
         
         return {
             "job_id": job_id,
@@ -123,58 +119,66 @@ async def get_job_status(job_id: str):
 @router.get("/example_timeline/")
 async def get_example_timeline():
     """
-    Retorna un ejemplo de timeline JSON para testing
+    Ejemplo de request con URLs (base_video_url, audio_url, asset_urls) y timeline con asset_index.
     """
-    example = {
-        "duration": 12.0,
-        "events": [
-            {
-                "type": "subtitle",
-                "start": 3.2,
-                "end": 3.9,
-                "text": "dinero",
-                "style": "highlight",
-                "x": "center",
-                "y": 800,
-                "font_size": 60,
-                "font_color": "#FFFF00",
-                "background_color": "#000000",
-                "background_opacity": 0.7
-            },
-            {
-                "type": "image_overlay",
-                "asset_path": "/path/to/asset.png",
-                "start": 3.3,
-                "end": 4.5,
-                "x": "center",
-                "y": 800,
-                "width": 200,
-                "height": 200,
-                "opacity": 1.0,
-                "animation": "pop",
-                "scale_factor": 1.5
-            },
-            {
-                "type": "blur_effect",
-                "start": 3.2,
-                "end": 3.8,
-                "intensity": 8,
-                "region": "full"
-            },
-            {
-                "type": "color_filter",
-                "start": 5.0,
-                "end": 7.0,
-                "filter_type": "sepia",
-                "intensity": 0.8
-            }
-        ]
+    example_request = {
+        "base_video_url": "https://example.com/video.mp4",
+        "audio_url": "https://example.com/audio.mp3",
+        "asset_urls": [
+            "https://example.com/logo.png",
+            "https://example.com/badge.png",
+        ],
+        "output_name": "mi_video",
+        "timeline": {
+            "duration": 12.0,
+            "events": [
+                {
+                    "type": "subtitle",
+                    "start": 3.2,
+                    "end": 3.9,
+                    "text": "dinero",
+                    "style": "highlight",
+                    "x": "center",
+                    "y": 800,
+                    "font_size": 60,
+                    "font_color": "#FFFF00",
+                    "background_color": "#000000",
+                    "background_opacity": 0.7,
+                },
+                {
+                    "type": "image_overlay",
+                    "asset_index": 0,
+                    "start": 3.3,
+                    "end": 4.5,
+                    "x": "center",
+                    "y": 800,
+                    "width": 200,
+                    "height": 200,
+                    "opacity": 1.0,
+                    "animation": "pop",
+                    "scale_factor": 1.5,
+                },
+                {
+                    "type": "blur_effect",
+                    "start": 3.2,
+                    "end": 3.8,
+                    "intensity": 8,
+                    "region": "full",
+                },
+                {
+                    "type": "color_filter",
+                    "start": 5.0,
+                    "end": 7.0,
+                    "filter_type": "sepia",
+                    "intensity": 0.8,
+                },
+            ],
+        },
     }
-    
     return {
-        "example": example,
-        "description": "Ejemplo de timeline con múltiples eventos",
-        "usage": "Usar en POST /event_render/render_event_video/"
+        "example": example_request,
+        "description": "Request con URLs. asset_index 0 = primer elemento de asset_urls, 1 = segundo, etc.",
+        "usage": "POST /event_render/render_event_video/",
     }
 
 
@@ -229,35 +233,30 @@ async def get_capabilities():
             }
         ],
         "technical_capabilities": [
+            "Pipeline por URLs: base_video_url, audio_url, asset_urls (descarga automática)",
             "FFmpeg filter_complex dinámico",
             "Timeline por tiempo absoluto",
             "Múltiples eventos simultáneos",
             "Overlap controlado de eventos",
-            "Compatibilidad con sistema de archivos existente"
+            "Resultado en /app/output, servido en /videos/{filename}",
         ]
     }
 
 
-# Función de background processing
-async def _process_render_job(job_id: str, request: RenderRequest, renderer):
-    """Procesa trabajo de renderizado en background"""
+def _run_render_job_sync(job_id: str, request: RenderRequest, renderer):
+    """Ejecuta render_timeline (bloqueante) en un thread."""
     try:
-        # Ejecutar renderizado
         result = renderer.render_timeline(request)
-        
-        # Actualizar job
         jobs_store[job_id].update({
             "status": "completed",
             "result": result,
-            "error": None
+            "error": None,
         })
-        
     except Exception as e:
-        # Marcar como fallado
         jobs_store[job_id].update({
             "status": "failed",
             "result": None,
-            "error": str(e)
+            "error": str(e),
         })
 
 
