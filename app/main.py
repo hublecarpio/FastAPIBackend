@@ -1423,13 +1423,11 @@ Keep it professional and readable. No background colors unless specifically requ
 
 # === EXTENSIÓN EVENT TIMELINE RENDERING (NO MODIFICAR CÓDIGO EXISTENTE) ===
 try:
-    from event_render_engine.endpoint import integrate_with_existing_app
-    app = integrate_with_existing_app(app)
-    print("✅ Event Timeline Rendering extension loaded successfully")
-except ImportError as e:
-    print(f"⚠️ Event Timeline Rendering extension not loaded: {e}")
+    from event_render_engine.endpoint import router as event_render_router
+    app.include_router(event_render_router)
+    print("Event Render Engine loaded")
 except Exception as e:
-    print(f"⚠️ Error loading Event Timeline Rendering extension: {e}")
+    print(f"Event Render Engine not loaded: {e}")
 
 
 if __name__ == "__main__":
