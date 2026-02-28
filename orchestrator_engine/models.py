@@ -2,17 +2,30 @@
 Modelos Pydantic para el Orchestrator API.
 """
 
-from typing import Optional
+from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class OrchestrateRenderRequest(BaseModel):
     """Request para POST /orchestrate/render."""
 
     script: str = Field(..., min_length=1, description="Texto del guion para TTS y karaoke")
-    avatar_id: str = Field(..., min_length=1, description="Id del avatar HeyGen")
+    avatar_id: Optional[str] = Field(None, min_length=1, description="(Compat) Un solo avatar. Se convierte a avatar_ids.")
+    avatar_ids: Optional[List[str]] = Field(
+        None,
+        min_length=1,
+        description="avatar_ids permite usar múltiples ángulos del avatar. El sistema rotará automáticamente entre ellos por segmento.",
+    )
     style: Optional[str] = Field(None, description="Estilo opcional (ej. corporativo)")
+
+    @model_validator(mode="after")
+    def ensure_avatar_ids(self) -> "OrchestrateRenderRequest":
+        if self.avatar_ids and len(self.avatar_ids) > 0:
+            return self
+        if self.avatar_id:
+            return self.model_copy(update={"avatar_ids": [self.avatar_id]})
+        raise ValueError("avatar_ids debe contener al menos un elemento, o proporcionar avatar_id")
 
 
 class OrchestrateRenderResponse(BaseModel):

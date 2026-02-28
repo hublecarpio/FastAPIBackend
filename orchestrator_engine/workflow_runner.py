@@ -86,29 +86,31 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest) -> None:
         if not segment_audio_urls:
             raise RuntimeError("Split audio no devolvio segmentos con download_url")
 
-        # STEP 5 — HeyGen por segmento (concurrente)
+        # STEP 5 — HeyGen por segmento (concurrente). Rotación determinística de avatares por índice.
         update_job(job_id, current_step="generating_heygen_videos", progress=35)
-        video_urls = []
+        avatar_ids = request.avatar_ids
         with ThreadPoolExecutor(max_workers=min(6, len(segment_audio_urls))) as ex:
             futures = {
                 ex.submit(
                     generate_video_from_audio,
                     url,
-                    request.avatar_id,
+                    avatar_ids[i % len(avatar_ids)],
                     720,
                     1280,
                     600,
-                ): url
-                for url in segment_audio_urls
+                ): i
+                for i, url in enumerate(segment_audio_urls)
             }
+            results_by_index = [None] * len(segment_audio_urls)
             for fut in as_completed(futures):
+                idx = futures[fut]
                 try:
-                    video_urls.append(fut.result())
+                    results_by_index[idx] = fut.result()
                 except Exception as e:
                     logger.exception("HeyGen segment failed: %s", e)
                     raise RuntimeError(f"HeyGen fallo: {e}") from e
-        video_urls = [u for u in video_urls if u]
-        if len(video_urls) < len(segment_audio_urls):
+        video_urls = list(results_by_index)
+        if len(video_urls) != len(segment_audio_urls) or any(u is None for u in video_urls):
             raise RuntimeError("No todos los segmentos HeyGen se generaron")
         update_job(job_id, progress=50)
 

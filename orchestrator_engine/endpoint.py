@@ -21,7 +21,7 @@ def render(request: OrchestrateRenderRequest):
     Devuelve job_id y status RUNNING; consultar GET /orchestrate/status/{job_id} para progreso.
     """
     try:
-        payload = {"script": request.script[:200], "avatar_id": request.avatar_id, "style": request.style}
+        payload = {"script": request.script[:200], "avatar_ids": request.avatar_ids, "style": request.style}
         job_id = create_job(payload=payload)
         thread = threading.Thread(target=run_workflow, args=(job_id, request), daemon=True)
         thread.start()
