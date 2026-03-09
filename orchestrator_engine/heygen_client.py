@@ -82,6 +82,22 @@ def generate_video_from_audio(
     if resp.status_code != 200:
         msg = _extract_error_message(resp, "HeyGen create video")
         logger.error("HeyGen: create failed HTTP %s - %s", resp.status_code, msg)
+        # #region agent log
+        try:
+            import json
+            import os
+            _body = resp.text[:500] if resp.text else ""
+            _line = json.dumps({"sessionId": "e0ad15", "id": "heygen_create_fail", "timestamp": int(time.time() * 1000), "location": "heygen_client.py:create_non_200", "message": "HeyGen create HTTP error", "data": {"status_code": resp.status_code, "avatar_id": avatar_id, "response_preview": _body}, "hypothesisId": "H1,H3,H5"}) + "\n"
+            for _p in ("/root/api_video/.cursor/debug-e0ad15.log", "/tmp/debug-e0ad15.log"):
+                try:
+                    os.makedirs(os.path.dirname(_p), exist_ok=True)
+                    open(_p, "a").write(_line)
+                    break
+                except Exception:
+                    continue
+        except Exception:
+            pass
+        # #endregion
         raise RuntimeError(msg)
 
     try:
@@ -89,28 +105,33 @@ def generate_video_from_audio(
     except Exception as e:
         raise RuntimeError(f"HeyGen create: invalid JSON response: {e}") from e
 
-    video_id = (data.get("data") or {}).get("video_id")
-    if not video_id:
-        raise RuntimeError("HeyGen create: response missing data.video_id")
+    video_id = data["data"]["video_id"]
+
+    time.sleep(2)
 
     logger.info("HeyGen: video_id=%s, polling until completed (timeout=%ss)", video_id, timeout_sec)
 
     deadline = time.monotonic() + timeout_sec
+    not_found_consecutive = 0
     while time.monotonic() < deadline:
+        status_url = "https://api.heygen.com/v1/video_status.get"
+        logger.info("HeyGen: polling URL=%s", status_url)
+        logger.info("HeyGen: video_id=%s", video_id)
         try:
             status_resp = requests.get(
-                f"{BASE_URL}{STATUS_PATH}",
+                status_url,
                 params={"video_id": video_id},
-                headers=headers,
-                timeout=15,
+                headers={"X-Api-Key": config.heygen_api_key},
+                timeout=30,
             )
         except requests.exceptions.RequestException as e:
             logger.warning("HeyGen: status request failed: %s", e)
             time.sleep(POLL_INTERVAL_SEC)
             continue
 
+        logger.info("HeyGen: status response status_code=%s", status_resp.status_code)
         if status_resp.status_code != 200:
-            logger.warning("HeyGen: status HTTP %s", status_resp.status_code)
+            logger.error("HeyGen: status non-200 response.text=%s", status_resp.text)
             time.sleep(POLL_INTERVAL_SEC)
             continue
 
@@ -140,9 +161,33 @@ def generate_video_from_audio(
                     msg = error_info.get("detail") or error_info.get("message") or msg
                 else:
                     msg = str(error_info)
+            if "not found" in (msg or "").lower():
+                not_found_consecutive += 1
+                if not_found_consecutive >= 3:
+                    logger.error("HeyGen: video_id=%s failed - %s (after %s consecutive Not found)", video_id, msg, not_found_consecutive)
+                    raise RuntimeError(msg)
+                time.sleep(2.5)
+                continue
             logger.error("HeyGen: video_id=%s failed - %s", video_id, msg)
+            # #region agent log
+            try:
+                import json
+                import os
+                _aud = (audio_url or "")[:120]
+                _line = json.dumps({"sessionId": "e0ad15", "id": "heygen_failed", "timestamp": int(time.time() * 1000), "location": "heygen_client.py:status_failed", "message": "HeyGen status failed", "data": {"video_id": video_id, "avatar_id": avatar_id, "audio_url_prefix": _aud, "error_info": error_info, "inner_keys": list(inner.keys()), "msg": msg}, "hypothesisId": "H1,H2,H3,H5"}) + "\n"
+                for _p in ("/root/api_video/.cursor/debug-e0ad15.log", "/tmp/debug-e0ad15.log"):
+                    try:
+                        os.makedirs(os.path.dirname(_p), exist_ok=True)
+                        open(_p, "a").write(_line)
+                        break
+                    except Exception:
+                        continue
+            except Exception:
+                pass
+            # #endregion
             raise RuntimeError(msg)
 
+        not_found_consecutive = 0
         logger.debug("HeyGen: video_id=%s status=%s", video_id, status)
         time.sleep(POLL_INTERVAL_SEC)
 

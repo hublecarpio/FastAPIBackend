@@ -1,10 +1,18 @@
+# Docker Swarm stack - Video API
+# Ver logs en vivo:  docker service logs -f $(docker service ls -q -f 'name=video-api')
+# O por nombre:      docker service logs -f <stack_name>_video-api
+# Listar servicios:  docker stack services <stack_name>
+
 version: '3.8'
 
 services:
   video-api:
-    image: iamhuble/video-generator-api:latest
+    image: iamhuble/video-generator-api:v3-orchestrator-gemini
     environment:
+      - PYTHONUNBUFFERED=1
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      # Timeout FFmpeg (segundos). 1200 = 20 min para videos con muchos overlays/subtítulos.
+      - EVENT_RENDER_FFMPEG_TIMEOUT=${EVENT_RENDER_FFMPEG_TIMEOUT:-1200}
     volumes:
       - video_output:/app/output
     networks:
@@ -39,9 +47,9 @@ services:
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/"]
       interval: 30s
-      timeout: 10s
+      timeout: 15s
       retries: 3
-      start_period: 10s
+      start_period: 45s
 
 volumes:
   video_output:

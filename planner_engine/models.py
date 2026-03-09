@@ -31,8 +31,11 @@ class GenerateTimelineRequest(BaseModel):
     """
     Entrada: lista de palabras con start/end (como la respuesta del karaoke).
     Si se envía 'overlays' (respuesta cruda del karaoke), se convierte a 'words' internamente.
+    use_style_transfer: experimental, planner devuelve solo visual_concept para Image-to-Image.
     """
     words: List[KaraokeWord] = Field(..., min_length=1, description="Palabras con timing")
+    subtitle_font_family: Optional[str] = Field("Arial", description="Fuente para subtítulos (ej. Arial, Open Sans)")
+    use_style_transfer: Optional[bool] = Field(False, description="Experimental: solo visual_concept para transferencia de estilo")
 
     @model_validator(mode="before")
     @classmethod
@@ -54,9 +57,10 @@ class GenerateTimelineRequest(BaseModel):
 
 class AssetPrompt(BaseModel):
     """Prompt sugerido para generar un asset (imagen/B-roll) en un intervalo."""
-    prompt: str = Field(..., description="Texto del prompt para generación de imagen")
+    prompt: str = Field(..., description="Texto del prompt para generación de imagen (fallback si style transfer falla)")
     start: float = Field(..., ge=0, description="Inicio en segundos")
     end: float = Field(..., ge=0, description="Fin en segundos")
+    visual_concept: Optional[str] = Field(None, description="Objeto físico/concepto visual solo (ruta experimental style transfer)")
 
 
 class TimelinePart(BaseModel):

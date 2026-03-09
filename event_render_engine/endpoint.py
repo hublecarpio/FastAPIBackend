@@ -244,9 +244,31 @@ async def get_capabilities():
 
 
 def _run_render_job_sync(job_id: str, request: RenderRequest, renderer):
-    """Ejecuta render_timeline (bloqueante) en un thread."""
+    """Ejecuta render_timeline (bloqueante) en un thread. Si request.job_id, sube resultado a MinIO."""
     try:
         result = renderer.render_timeline(request)
+        storage_job_id = getattr(request, "job_id", None) or job_id
+        if storage_job_id and result.get("path"):
+            try:
+                from pathlib import Path
+                from orchestrator_engine.storage import upload_bytes
+                output_path = Path(result["path"])
+                if output_path.exists():
+                    video_bytes = output_path.read_bytes()
+                    result_url = upload_bytes(
+                        data=video_bytes,
+                        key=f"final/{storage_job_id}/video.mp4",
+                        content_type="video/mp4",
+                    )
+                    result = dict(result)
+                    result["result_url"] = result_url
+            except Exception as e:
+                jobs_store[job_id].update({
+                    "status": "failed",
+                    "result": None,
+                    "error": f"MinIO upload failed: {e}",
+                })
+                return
         jobs_store[job_id].update({
             "status": "completed",
             "result": result,

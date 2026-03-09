@@ -24,12 +24,13 @@ class TimelineEvent(BaseModel):
 class SubtitleEvent(TimelineEvent):
     """Evento de subtítulo con estilos"""
     type: Literal["subtitle"] = "subtitle"
-    text: str = Field(..., description="Texto del subtítulo")
+    text: str = Field(..., description="Texto del subtítulo (puede incluir tags ASS karaoke {\\kf})")
     style: Literal["normal", "highlight", "emphasis"] = "normal"
     x: Union[int, Literal["left", "center", "right"]] = "center"
     y: int = Field(100, ge=0, le=1080, description="Posición Y (0-1080)")
     font_size: int = Field(40, ge=10, le=100)
     font_color: str = Field("#FFFFFF", pattern="^#[0-9A-Fa-f]{6}$")
+    font_family: Optional[str] = Field("Arial", description="Familia de fuente (ej. Arial, Open Sans)")
     background_color: Optional[str] = Field(None, pattern="^#[0-9A-Fa-f]{6}$")
     background_opacity: float = Field(0.7, ge=0, le=1)
 
@@ -99,3 +100,4 @@ class RenderRequest(BaseModel):
     asset_urls: Optional[List[HttpUrl]] = Field(None, description="URLs de imágenes para image_overlay (se referencian por asset_index en eventos)")
     timeline: TimelineRequest = Field(..., description="Timeline con eventos")
     output_name: Optional[str] = Field(None, description="Nombre personalizado del output (sin extensión)")
+    job_id: Optional[str] = Field(None, description="ID del job para subir resultado a MinIO final/{job_id}/video.mp4")

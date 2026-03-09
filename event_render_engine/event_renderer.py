@@ -4,13 +4,15 @@ Integrado con pipeline por URLs: descarga base_video_url, audio_url y asset_urls
 a directorio temporal, ejecuta FFmpeg y guarda el resultado en output.
 """
 
-import subprocess
-import shutil
+import logging
 import os
-import requests
-from pathlib import Path
-from typing import Dict, Any, Optional, Tuple, List
+import shutil
+import subprocess
 import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
 
 from .timeline_models import (
     RenderRequest,
@@ -21,6 +23,11 @@ from .timeline_models import (
     ColorFilterEvent,
 )
 from .ffmpeg_graph_builder import FFmpegGraphBuilder
+
+logger = logging.getLogger(__name__)
+
+# Timeout para FFmpeg (segundos). Override con EVENT_RENDER_FFMPEG_TIMEOUT (ej. 900 = 15 min).
+FFMPEG_TIMEOUT = int(os.environ.get("EVENT_RENDER_FFMPEG_TIMEOUT", "1200"))
 
 DOWNLOAD_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
@@ -99,9 +106,12 @@ class EventRenderer:
             for event in request.timeline.events:
                 if isinstance(event, ImageOverlayEvent) and event.asset_index is not None:
                     if event.asset_index >= len(asset_paths):
-                        raise ValueError(
-                            f"asset_index {event.asset_index} fuera de rango (asset_urls tiene {len(asset_paths)} elementos)"
+                        logger.warning(
+                            "Saltando overlay asset_index %s: no existe asset_url (asset_urls tiene %s elementos)",
+                            event.asset_index,
+                            len(asset_paths),
                         )
+                        continue
                     d = getattr(event, "model_dump", event.dict)()
                     d["asset_path"] = str(asset_paths[event.asset_index])
                     d["asset_index"] = None
@@ -173,7 +183,7 @@ class EventRenderer:
                 args,
                 capture_output=True,
                 text=True,
-                timeout=300  # 5 minutos timeout
+                timeout=FFMPEG_TIMEOUT,
             )
             
             # Guardar logs
@@ -193,18 +203,33 @@ class EventRenderer:
                     "returncode": process.returncode
                 }
             else:
+                # Extraer líneas de error reales: ignorar versión/config de FFmpeg, quedarse con Error/Invalid/etc.
+                stderr = process.stderr or ""
+                lines = stderr.split("\n")
+                error_lines = [
+                    ln for ln in lines
+                    if ln.strip()
+                    and "libav" not in ln
+                    and "  lib" not in ln
+                    and "enable-" not in ln
+                    and "configuration:" not in ln.lower()
+                    and "Copyright" not in ln
+                ]
+                err_msg = "\n".join(error_lines[-12:]) if error_lines else (stderr[-800:] if len(stderr) > 800 else stderr)
+                err_msg = (err_msg or "Unknown FFmpeg error").strip()
                 return {
                     "success": False,
-                    "error": process.stderr[:500],
+                    "error": err_msg,
                     "stdout": process.stdout,
                     "stderr": process.stderr,
                     "returncode": process.returncode
                 }
                 
         except subprocess.TimeoutExpired:
+            mins = FFMPEG_TIMEOUT // 60
             return {
                 "success": False,
-                "error": "FFmpeg timeout (5 minutos excedidos)"
+                "error": f"FFmpeg timeout ({mins} minutos excedidos)"
             }
         except Exception as e:
             return {

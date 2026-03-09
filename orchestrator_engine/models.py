@@ -44,3 +44,4 @@ class JobStatusResponse(BaseModel):
     progress: Optional[int] = Field(None, description="Progreso 0-100")
     result_url: Optional[str] = Field(None, description="URL publica del video final (si COMPLETED)")
     error: Optional[str] = Field(None, description="Mensaje de error (si FAILED)")
+    payload_json: Optional[dict] = Field(None, description="Payload completo: script, avatar_ids, audio_url, asset_urls, base_video_url, etc.")

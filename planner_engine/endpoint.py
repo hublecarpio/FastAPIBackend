@@ -1,15 +1,23 @@
 """
 Planner API: POST /planner/generate_timeline
 Genera timeline + asset_prompts a partir de la respuesta del karaoke.
+Con PLANNER_USE_LLM=1 usa un modelo económico para mejorar los prompts de imagen.
 """
+
+import os
 
 from fastapi import APIRouter, HTTPException
 
 from .models import GenerateTimelineRequest, GenerateTimelineResponse
 from .timeline_builder import build_timeline
+from .planner_llm import build_timeline_with_llm
 
 
 router = APIRouter(prefix="/planner", tags=["Planner API"])
+
+
+def _use_planner_llm() -> bool:
+    return os.environ.get("PLANNER_USE_LLM", "").strip().lower() in ("1", "true", "yes")
 
 
 @router.post("/generate_timeline", response_model=GenerateTimelineResponse)
@@ -18,10 +26,9 @@ def generate_timeline(request: GenerateTimelineRequest):
     Recibe la respuesta del karaoke (lista de palabras con start/end) y devuelve:
 
     - **asset_prompts**: lista de prompts sugeridos para generar imágenes/B-roll (orden = asset_index).
-    - **timeline**: duration + events compatibles con event_render_engine (subtítulos agrupados 3–5 palabras
-      e image_overlay con asset_index 0, 1, 2…).
+    - **timeline**: duration + events compatibles con event_render_engine.
 
-    No genera imágenes ni llama a IA; solo heurísticas (palabras clave por lista visual, sustantivos, longitud).
+    Si PLANNER_USE_LLM está configurado (1/true/yes), usa gpt-4o-mini para mejorar los prompts.
     """
     try:
         words = request.words
@@ -32,7 +39,18 @@ def generate_timeline(request: GenerateTimelineRequest):
         if duration <= 0:
             raise HTTPException(status_code=400, detail="La duración derivada debe ser mayor que 0.")
 
-        asset_prompts, timeline = build_timeline(words, duration=duration)
+        font = getattr(request, "subtitle_font_family", None) or "Arial"
+        use_style_transfer = getattr(request, "use_style_transfer", None) or False
+        if _use_planner_llm():
+            asset_prompts, timeline = build_timeline_with_llm(
+                words,
+                duration=duration,
+                job_id=None,
+                subtitle_font_family=font,
+                use_style_transfer=use_style_transfer,
+            )
+        else:
+            asset_prompts, timeline = build_timeline(words, duration=duration, subtitle_font_family=font)
         return GenerateTimelineResponse(asset_prompts=asset_prompts, timeline=timeline)
 
     except HTTPException:

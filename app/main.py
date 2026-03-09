@@ -1,3 +1,9 @@
+# Log inmediato al arrancar (flush) para no fallar en silencio si un import rompe después
+import sys
+print("Video API: loading...", flush=True)
+sys.stdout.flush()
+sys.stderr.flush()
+
 from fastapi import FastAPI, HTTPException, Request, BackgroundTasks
 from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel, HttpUrl, field_validator, model_validator
@@ -137,23 +143,26 @@ class SoundEffect(BaseModel):
 class ConcatVideosRequest(BaseModel):
     video_urls: List[HttpUrl]
     audio_url: Optional[HttpUrl] = None
+    job_id: Optional[str] = None
     overlays: Optional[List[TextOverlay]] = None
     image_overlays: Optional[List[ImageOverlay]] = None
     sound_effects: Optional[List[SoundEffect]] = None
 
 class SplitAudioRequest(BaseModel):
     audio_url: HttpUrl
-    parts: int
+    parts: Optional[int] = None
+    job_id: Optional[str] = None
     min_silence_len: Optional[int] = 300
     silence_thresh: Optional[int] = -40
-    
+    min_total_seconds_no_split: Optional[float] = 20.0
+    min_segment_seconds: Optional[float] = 5.0
+    min_segment_seconds_merge: Optional[float] = 4.0
+
     @field_validator('parts')
     @classmethod
     def validate_parts(cls, v):
-        if v < 2:
-            raise ValueError('parts must be at least 2')
-        if v > 100:
-            raise ValueError('parts cannot exceed 100')
+        if v is not None and (v < 2 or v > 100):
+            raise ValueError('parts must be between 2 and 100 when provided')
         return v
 
 def download_and_validate_image(url: str, save_path: Path, idx: int) -> Path:
@@ -194,7 +203,10 @@ def download_and_validate_image(url: str, save_path: Path, idx: int) -> Path:
 
 @app.get("/")
 async def root():
-    return {"status": "ok", "api_version": "1.0"}
+    try:
+        return {"status": "ok", "api_version": "1.0"}
+    except Exception as e:
+        return {"status": "degraded", "error": str(e)}
 
 @app.get("/videos/{filename}")
 async def get_video(filename: str):
@@ -354,7 +366,7 @@ async def generate_video(request: VideoRequest, req: Request):
                 print(f"Warning: Failed to clean up temporary directory {temp_session_dir}: {e}")
 
 def download_and_validate_video(url: str, save_path: Path, idx: int) -> Path:
-    """Download video and validate it's a valid MP4."""
+    """Download video and validate it's a valid MP4 (tamaño y duración con ffprobe)."""
     try:
         response = requests.get(url, headers=DOWNLOAD_HEADERS, timeout=120, stream=True)
         response.raise_for_status()
@@ -371,6 +383,10 @@ def download_and_validate_video(url: str, save_path: Path, idx: int) -> Path:
         file_size = video_path.stat().st_size
         if file_size < 1000:
             raise ValueError(f"Downloaded file too small ({file_size} bytes), likely not a valid video")
+        
+        dur = _get_video_duration_sec(video_path)
+        if dur <= 0:
+            raise ValueError(f"Segment has no valid duration (ffprobe), possible corrupt download")
         
         return video_path
         
@@ -637,6 +653,66 @@ def download_audio_file(url: str, save_path: Path) -> Path:
     except requests.exceptions.RequestException as e:
         raise ValueError(f"Download failed: {str(e)}")
 
+
+def _get_audio_duration_sec(audio_path: Path) -> float:
+    """Obtiene duración del audio en segundos con ffprobe (para concat sin desync)."""
+    try:
+        out = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(audio_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if out.returncode == 0 and out.stdout.strip():
+            return float(out.stdout.strip())
+    except Exception:
+        pass
+    return 0.0
+
+
+def _get_video_duration_sec(video_path: Path) -> float:
+    """Obtiene duración del video en segundos con ffprobe (validar segmentos descargados)."""
+    try:
+        out = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-show_entries", "stream=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if out.returncode == 0 and out.stdout.strip():
+            return float(out.stdout.strip())
+        # Fallback: format duration
+        out = subprocess.run(
+            [
+                "ffprobe", "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(video_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if out.returncode == 0 and out.stdout.strip():
+            return float(out.stdout.strip())
+    except Exception:
+        pass
+    return 0.0
+
+
 def create_image_overlay_clip(overlay: dict, video_width: int, video_height: int):
     """Create an ImageClip from an image URL with positioning and timing."""
     from moviepy.editor import ImageClip as MoviePyImageClip
@@ -740,7 +816,7 @@ def mix_sound_effects(main_audio_path: Path, sound_effects: List[dict], output_p
     return output_path
 
 
-def process_concat_job(job_id: str, video_urls: List[str], base_url: str, audio_url: Optional[str] = None, overlays: Optional[List[dict]] = None, image_overlays: Optional[List[dict]] = None, sound_effects: Optional[List[dict]] = None):
+def process_concat_job(job_id: str, video_urls: List[str], base_url: str, audio_url: Optional[str] = None, overlays: Optional[List[dict]] = None, image_overlays: Optional[List[dict]] = None, sound_effects: Optional[List[dict]] = None, storage_job_id: Optional[str] = None):
     """Background task to concatenate videos with optional overlays."""
     temp_session_dir = TEMP_DIR / job_id
     temp_session_dir.mkdir(parents=True, exist_ok=True)
@@ -865,75 +941,69 @@ def process_concat_job(job_id: str, video_urls: List[str], base_url: str, audio_
                     final_audio_path = mix_sound_effects(audio_path, sound_effects, mixed_audio_path, temp_session_dir)
                 
                 if audio_url and final_audio_path:
-                    cmd = [
-                        'ffmpeg', '-y',
-                        '-f', 'concat',
-                        '-safe', '0',
-                        '-i', str(concat_list_path),
-                        '-i', str(final_audio_path),
-                        '-map', '0:v',
-                        '-map', '1:a',
-                        '-c:v', 'copy',
-                        '-c:a', 'aac',
-                        '-shortest',
-                        '-movflags', '+faststart',
-                        str(output_path)
-                    ]
+                    # Concat por filtro + PTS normalizado para evitar congelados en uniones entre segmentos HeyGen.
+                    N = len(downloaded_videos)
+                    audio_dur = _get_audio_duration_sec(Path(final_audio_path))
+                    cmd = ['ffmpeg', '-y']
+                    for p in downloaded_videos:
+                        cmd.extend(['-i', str(p)])
+                    cmd.extend(['-i', str(final_audio_path)])
+                    # [0:v]setpts...[v0]; [1:v]setpts...[v1]; ...; [v0][v1]...concat=n=N:v=1:a=0[outv]
+                    filter_parts = [f"[{i}:v]setpts=PTS-STARTPTS[v{i}]" for i in range(N)]
+                    filter_parts.append("".join(f"[v{i}]" for i in range(N)) + f"concat=n={N}:v=1:a=0[outv]")
+                    cmd.extend(['-filter_complex', ";".join(filter_parts)])
+                    cmd.extend(['-map', '[outv]', '-map', str(N) + ':a'])
+                    cmd.extend(['-c:v', 'libx264', '-preset', 'fast', '-r', '25', '-c:a', 'aac', '-movflags', '+faststart'])
+                    if audio_dur > 0:
+                        cmd.extend(['-t', str(audio_dur)])
+                    else:
+                        cmd.append('-shortest')
+                    cmd.append(str(output_path))
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
                 else:
                     cmd = [
                         'ffmpeg', '-y',
-                        '-f', 'concat',
-                        '-safe', '0',
-                        '-i', str(concat_list_path),
-                        '-c:v', 'copy',
-                        '-c:a', 'copy',
+                        '-f', 'concat', '-safe', '0', '-i', str(concat_list_path),
+                        '-c:v', 'copy', '-c:a', 'copy',
                         '-movflags', '+faststart',
                         str(output_path)
                     ]
-                
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
                 
                 if result.returncode != 0:
-                    if audio_url and final_audio_path:
+                    if not (audio_url and final_audio_path):
                         cmd_reencode = [
                             'ffmpeg', '-y',
-                            '-f', 'concat',
-                            '-safe', '0',
-                            '-i', str(concat_list_path),
-                            '-i', str(final_audio_path),
-                            '-map', '0:v',
-                            '-map', '1:a',
-                            '-c:v', 'libx264',
-                            '-c:a', 'aac',
-                            '-preset', 'fast',
-                            '-shortest',
+                            '-f', 'concat', '-safe', '0', '-i', str(concat_list_path),
+                            '-c:v', 'libx264', '-c:a', 'aac', '-preset', 'fast',
                             '-movflags', '+faststart',
                             str(output_path)
                         ]
-                    else:
-                        cmd_reencode = [
-                            'ffmpeg', '-y',
-                            '-f', 'concat',
-                            '-safe', '0',
-                            '-i', str(concat_list_path),
-                            '-c:v', 'libx264',
-                            '-c:a', 'aac',
-                            '-preset', 'fast',
-                            '-movflags', '+faststart',
-                            str(output_path)
-                        ]
-                    result = subprocess.run(cmd_reencode, capture_output=True, text=True, timeout=600)
-                    
+                        result = subprocess.run(cmd_reencode, capture_output=True, text=True, timeout=600)
                     if result.returncode != 0:
                         raise Exception(f"FFmpeg failed: {result.stderr[:500]}")
             
+            with open(output_path, "rb") as f:
+                video_bytes = f.read()
+            try:
+                from orchestrator_engine.storage import upload_bytes
+                storage_id = storage_job_id or job_id
+                download_url = upload_bytes(
+                    data=video_bytes,
+                    key=f"concat/{storage_id}/base_video.mp4",
+                    content_type="video/mp4",
+                )
+            except Exception as e:
+                jobs_store[job_id]["status"] = "failed"
+                jobs_store[job_id]["error"] = f"MinIO upload failed: {e}"
+                return
             jobs_store[job_id]["status"] = "completed"
             jobs_store[job_id]["progress"] = 100
             jobs_store[job_id]["message"] = "Video ready"
             jobs_store[job_id]["video_filename"] = video_filename
-            jobs_store[job_id]["download_url"] = f"{base_url}/videos/{video_filename}"
+            jobs_store[job_id]["download_url"] = download_url
             jobs_store[job_id]["completed_at"] = datetime.now().isoformat()
-            
+
         except subprocess.TimeoutExpired:
             jobs_store[job_id]["status"] = "failed"
             jobs_store[job_id]["error"] = "Processing timed out (max 10 minutes)"
@@ -1004,9 +1074,11 @@ async def concat_videos(request: ConcatVideosRequest, req: Request):
     }
     
     video_urls = [str(url) for url in request.video_urls]
+    storage_job_id = request.job_id or job_id
     thread = threading.Thread(
-        target=process_concat_job, 
-        args=(job_id, video_urls, base_url, audio_url_str, overlays_list, image_overlays_list, sound_effects_list)
+        target=process_concat_job,
+        args=(job_id, video_urls, base_url, audio_url_str, overlays_list, image_overlays_list, sound_effects_list),
+        kwargs={"storage_job_id": storage_job_id},
     )
     thread.start()
     
@@ -1127,34 +1199,67 @@ async def split_audio(request: SplitAudioRequest, req: Request):
         
         total_duration_ms = len(audio)
         total_duration_sec = total_duration_ms / 1000.0
-        
-        segments = smart_split_audio(
-            audio,
-            request.parts,
-            min_silence_len=request.min_silence_len,
-            silence_thresh=request.silence_thresh
-        )
-        
-        base_url = str(req.base_url).rstrip('/')
+
+        if request.parts is not None:
+            segments = smart_split_audio(
+                audio,
+                request.parts,
+                min_silence_len=request.min_silence_len or 300,
+                silence_thresh=request.silence_thresh or -40,
+            )
+        else:
+            no_split = request.min_total_seconds_no_split or 20.0
+            min_seg = request.min_segment_seconds or 5.0
+            merge_thresh = request.min_segment_seconds_merge or 4.0
+            if total_duration_sec < no_split:
+                segments = [(0, total_duration_ms)]
+            else:
+                num_parts = max(2, int(total_duration_sec / min_seg))
+                segments = smart_split_audio(
+                    audio,
+                    num_parts,
+                    min_silence_len=request.min_silence_len or 300,
+                    silence_thresh=request.silence_thresh or -40,
+                )
+                while len(segments) > 1 and (segments[-1][1] - segments[-1][0]) / 1000.0 < merge_thresh:
+                    prev_start, _ = segments[-2]
+                    _, last_end = segments[-1]
+                    segments = segments[:-2] + [(prev_start, last_end)]
+
+        job_id = request.job_id or split_id
         segment_results = []
-        
+
+        try:
+            from orchestrator_engine.storage import upload_bytes
+        except ImportError:
+            raise HTTPException(
+                status_code=503,
+                detail="MinIO upload not available (orchestrator_engine.storage). Set MINIO_* env vars."
+            )
+
         for idx, (start_ms, end_ms) in enumerate(segments):
             segment_audio = audio[start_ms:end_ms]
-            
-            segment_filename = f"segment_{split_id}_{idx + 1}.mp3"
-            segment_path = OUTPUT_DIR / segment_filename
-            
+
+            segment_path = temp_session_dir / f"segment_{idx}.mp3"
             segment_audio.export(str(segment_path), format="mp3", bitrate="192k")
-            
+
+            with open(segment_path, "rb") as f:
+                segment_bytes = f.read()
+            download_url = upload_bytes(
+                data=segment_bytes,
+                key=f"audio/{job_id}/segments/segment_{idx}.mp3",
+                content_type="audio/mpeg",
+            )
+
             segment_results.append({
                 "index": idx + 1,
                 "start": round(start_ms / 1000.0, 2),
                 "end": round(end_ms / 1000.0, 2),
                 "duration": round((end_ms - start_ms) / 1000.0, 2),
-                "filename": segment_filename,
-                "download_url": f"{base_url}/audios/{segment_filename}"
+                "filename": f"segment_{idx}.mp3",
+                "download_url": download_url,
             })
-        
+
         return JSONResponse(content={
             "message": "Audio split successfully",
             "split_id": split_id,
@@ -1278,26 +1383,25 @@ async def generate_karaoke_subtitles(request: KaraokeRequest, req: Request):
                 final_words.append({"word": word, "start": start, "end": end})
             full_text = transcription.text if hasattr(transcription, 'text') else ""
         
+        try:
+            from usage_tracking import record_usage
+            audio_seconds = max((w.get("end", 0) for w in final_words), default=0)
+            record_usage("openai", "whisper-1", metadata={"audio_seconds": audio_seconds})
+        except Exception:
+            pass
+
         overlays = []
         
         style_config = None
         if request.style_prompt:
             try:
+                from planner_engine.prompts import SUBTITLE_STYLE_SYSTEM
                 style_response = client.chat.completions.create(
                     model="gpt-4o-mini",
                     messages=[
+                        {"role": "system", "content": SUBTITLE_STYLE_SYSTEM},
                         {
-                            "role": "system",
-                            "content": """You are a subtitle style generator. Given a style description, return a JSON object with subtitle styling.
-Only return valid JSON with these fields (use hex colors):
-- font_color: main text color (hex like #FFFFFF)
-- stroke_color: text outline color (hex like #000000)  
-- stroke_width: outline thickness (1-4)
-- font_size: size in pixels (36-72)
-Keep it professional and readable. No background colors unless specifically requested."""
-                        },
-                        {
-                            "role": "user", 
+                            "role": "user",
                             "content": f"Generate subtitle style for: {request.style_prompt}"
                         }
                     ],
@@ -1305,6 +1409,18 @@ Keep it professional and readable. No background colors unless specifically requ
                 )
                 import json
                 style_config = json.loads(style_response.choices[0].message.content)
+                try:
+                    from usage_tracking import record_usage
+                    u = getattr(style_response, "usage", None)
+                    if u:
+                        record_usage(
+                            "openai", "gpt-4o-mini",
+                            prompt_tokens=getattr(u, "prompt_tokens", None),
+                            completion_tokens=getattr(u, "completion_tokens", None),
+                            total_tokens=getattr(u, "total_tokens", None),
+                        )
+                except Exception:
+                    pass
             except Exception as e:
                 print(f"Style generation failed, using defaults: {e}")
         
@@ -1425,33 +1541,35 @@ Keep it professional and readable. No background colors unless specifically requ
 try:
     from event_render_engine.endpoint import router as event_render_router
     app.include_router(event_render_router)
-    print("Event Render Engine loaded")
+    print("Event Render Engine loaded", flush=True)
 except Exception as e:
-    print(f"Event Render Engine not loaded: {e}")
+    print(f"Event Render Engine not loaded: {e}", flush=True)
 
 # === PLANNER API (genera timeline + asset_prompts desde karaoke) ===
 try:
     from planner_engine.endpoint import router as planner_router
     app.include_router(planner_router)
-    print("Planner API loaded")
+    print("Planner API loaded", flush=True)
 except Exception as e:
-    print(f"Planner API not loaded: {e}")
+    print(f"Planner API not loaded: {e}", flush=True)
 
 # === ASSET ENGINE (genera imagenes con Gemini desde asset_prompts) ===
 try:
     from asset_engine.endpoint import router as asset_router
     app.include_router(asset_router)
-    print("Asset Engine loaded")
+    print("Asset Engine loaded", flush=True)
 except Exception as e:
-    print(f"Asset Engine not loaded: {e}")
+    print(f"Asset Engine not loaded: {e}", flush=True)
 
 # === ORCHESTRATOR (pipeline end-to-end) ===
 try:
     from orchestrator_engine.endpoint import router as orchestrator_router
     app.include_router(orchestrator_router)
-except Exception:
-    pass
+    print("Orchestrator loaded", flush=True)
+except Exception as e:
+    print(f"Orchestrator not loaded: {e}", flush=True)
 
+print("Video API: routers registered, starting server.", flush=True)
 
 if __name__ == "__main__":
     import uvicorn

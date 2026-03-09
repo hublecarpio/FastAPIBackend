@@ -14,6 +14,8 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - TZ=America/Lima
+      # Timeout FFmpeg (segundos). 1200 = 20 min para videos con muchos overlays/subtítulos.
+      - EVENT_RENDER_FFMPEG_TIMEOUT=${EVENT_RENDER_FFMPEG_TIMEOUT:-1200}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:5000/"]
