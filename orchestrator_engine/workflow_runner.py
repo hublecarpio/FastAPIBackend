@@ -258,12 +258,17 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                 update_job(job_id, current_step="generating_karaoke", progress=20)
                 logger.info("Skip generating_karaoke (overlays ya en payload)")
             else:
+                karaoke_body = {"audio_url": audio_url, "script": request.script, "mode": "highlight"}
+                if getattr(request, "subtitle_style", None):
+                    for k, v in request.subtitle_style.model_dump().items():
+                        if v is not None:
+                            karaoke_body[k] = v
                 karaoke_resp = _step(
                     "generating_karaoke",
                     20,
                     _post_json,
                     f"{base_url}/generate_karaoke_subtitles/",
-                    {"audio_url": audio_url, "script": request.script, "mode": "highlight"},
+                    karaoke_body,
                 )
                 overlays = karaoke_resp.get("overlays") or []
                 if not overlays:

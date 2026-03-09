@@ -8,7 +8,7 @@ import threading
 from fastapi import APIRouter, HTTPException
 
 from .job_manager import JobStatus, create_job, get_job, update_job
-from .models import JobStatusResponse, OrchestrateRenderRequest, OrchestrateRenderResponse
+from .models import JobStatusResponse, OrchestrateRenderRequest, OrchestrateRenderResponse, SubtitleStyleRequest
 from .workflow_runner import run_workflow
 
 
@@ -22,7 +22,12 @@ def render(request: OrchestrateRenderRequest):
     Devuelve job_id y status RUNNING; consultar GET /orchestrate/status/{job_id} para progreso.
     """
     try:
-        payload = {"script": request.script, "avatar_ids": request.avatar_ids, "style": request.style}
+        payload = {
+            "script": request.script,
+            "avatar_ids": request.avatar_ids,
+            "style": request.style,
+            "subtitle_style": request.subtitle_style.model_dump() if request.subtitle_style else None,
+        }
         job_id = create_job(payload=payload)
         thread = threading.Thread(target=run_workflow, args=(job_id, request), kwargs={"resume": False}, daemon=True)
         thread.start()
@@ -65,8 +70,10 @@ def resume_job(job_id: str):
     avatar_ids = payload.get("avatar_ids")
     if not script or not avatar_ids:
         raise HTTPException(status_code=400, detail="Job payload missing script or avatar_ids, cannot resume")
-    from .models import OrchestrateRenderRequest
-    request = OrchestrateRenderRequest(script=script, avatar_ids=avatar_ids, style=payload.get("style"))
+    subtitle_style = SubtitleStyleRequest(**payload["subtitle_style"]) if payload.get("subtitle_style") else None
+    request = OrchestrateRenderRequest(
+        script=script, avatar_ids=avatar_ids, style=payload.get("style"), subtitle_style=subtitle_style
+    )
     update_job(job_id, status=JobStatus.RUNNING, error=None)
     thread = threading.Thread(target=run_workflow, args=(job_id, request), kwargs={"resume": True}, daemon=True)
     thread.start()
@@ -91,7 +98,10 @@ def restart_job(job_id: str):
     avatar_ids = payload.get("avatar_ids")
     if not script or not avatar_ids:
         raise HTTPException(status_code=400, detail="Job payload missing script or avatar_ids, cannot restart")
-    request = OrchestrateRenderRequest(script=script, avatar_ids=avatar_ids, style=payload.get("style"))
+    subtitle_style = SubtitleStyleRequest(**payload["subtitle_style"]) if payload.get("subtitle_style") else None
+    request = OrchestrateRenderRequest(
+        script=script, avatar_ids=avatar_ids, style=payload.get("style"), subtitle_style=subtitle_style
+    )
     update_job(job_id, status=JobStatus.RUNNING, clear_error=True)
     thread = threading.Thread(target=run_workflow, args=(job_id, request), kwargs={"resume": True}, daemon=True)
     thread.start()
@@ -129,7 +139,10 @@ def rerender_job(job_id: str):
         current_step="generating_timeline",
         progress=70,
     )
-    request = OrchestrateRenderRequest(script=script, avatar_ids=avatar_ids, style=payload.get("style"))
+    subtitle_style = SubtitleStyleRequest(**payload["subtitle_style"]) if payload.get("subtitle_style") else None
+    request = OrchestrateRenderRequest(
+        script=script, avatar_ids=avatar_ids, style=payload.get("style"), subtitle_style=subtitle_style
+    )
     thread = threading.Thread(target=run_workflow, args=(job_id, request), kwargs={"resume": True}, daemon=True)
     thread.start()
     return {"job_id": job_id, "status": "RUNNING", "message": "Rerender started from generating_timeline (keeps audio_url, heygen_video_urls, base_video_url)"}
@@ -164,7 +177,10 @@ def rerender_styled_job(job_id: str):
         current_step="generating_timeline",
         progress=70,
     )
-    request = OrchestrateRenderRequest(script=script, avatar_ids=avatar_ids, style=payload.get("style"))
+    subtitle_style = SubtitleStyleRequest(**payload["subtitle_style"]) if payload.get("subtitle_style") else None
+    request = OrchestrateRenderRequest(
+        script=script, avatar_ids=avatar_ids, style=payload.get("style"), subtitle_style=subtitle_style
+    )
     thread = threading.Thread(
         target=run_workflow,
         args=(job_id, request),
