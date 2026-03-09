@@ -24,8 +24,8 @@ SUBTITLE_GROUP_MAX = 3
 SUBTITLE_GROUP_SIZE = 2  # Fijo: 2 palabras por evento (determinista, no IA).
 MAX_SUBTITLE_CHARS = 15
 
-# Ventana de tiempo por "frase" para assets (~7 s por segmento HeyGen).
-PHRASE_WINDOW_SECONDS = 7.0
+# Ventana de tiempo por "frase" para assets (10 s → 12 transiciones en 120 s).
+PHRASE_WINDOW_SECONDS = 10.0
 # Anticipación del overlay respecto a la palabra clave (segundos). 0.4 = imágenes aparecen antes del audio.
 ASSET_LEAD_SECONDS = 0.4
 MIN_GAP_BETWEEN_OVERLAYS = 0.01

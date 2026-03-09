@@ -157,6 +157,7 @@ class SplitAudioRequest(BaseModel):
     min_total_seconds_no_split: Optional[float] = 20.0
     min_segment_seconds: Optional[float] = 5.0
     min_segment_seconds_merge: Optional[float] = 4.0
+    target_segment_seconds: Optional[float] = None  # Si se setea (ej. 10), num_parts = round(duration / target)
 
     @field_validator('parts')
     @classmethod
@@ -1204,6 +1205,15 @@ async def split_audio(request: SplitAudioRequest, req: Request):
             segments = smart_split_audio(
                 audio,
                 request.parts,
+                min_silence_len=request.min_silence_len or 300,
+                silence_thresh=request.silence_thresh or -40,
+            )
+        elif request.target_segment_seconds is not None and request.target_segment_seconds > 0:
+            num_parts = max(2, round(total_duration_sec / request.target_segment_seconds))
+            num_parts = min(num_parts, 100)
+            segments = smart_split_audio(
+                audio,
+                num_parts,
                 min_silence_len=request.min_silence_len or 300,
                 silence_thresh=request.silence_thresh or -40,
             )

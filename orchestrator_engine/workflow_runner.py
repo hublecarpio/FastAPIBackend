@@ -31,6 +31,8 @@ MAX_RETRIES = 3
 HTTP_TIMEOUT = 120
 POLL_INTERVAL = 5
 POLL_TIMEOUT = 600
+# Event render (FFmpeg con muchos overlays) puede tardar mucho; no fallar por tiempo.
+EVENT_RENDER_POLL_TIMEOUT = 7200
 
 # Reintentos para segmentos HeyGen cuando el backend falla con errores transitorios (CUDA, 5xx, timeout).
 HEYGEN_SEGMENT_RETRIES = 3
@@ -282,6 +284,7 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                     {
                         "audio_url": audio_url,
                         "job_id": job_id,
+                        "target_segment_seconds": 10.0,
                         "min_total_seconds_no_split": 20.0,
                         "min_segment_seconds": 5.0,
                         "min_segment_seconds_merge": 4.0,
@@ -484,6 +487,7 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                 "result",
                 "event_render",
                 result_key="result",
+                timeout_sec=EVENT_RENDER_POLL_TIMEOUT,
             )
             res = render_result or {}
             final_url = res.get("result_url")
@@ -585,10 +589,12 @@ def _poll_job_until_done(
     url_key: str,
     label: str,
     result_key: Optional[str] = None,
+    timeout_sec: Optional[int] = None,
 ) -> Any:
     """Poll GET base_url+path hasta status completed; devuelve job[url_key] o job[result_key]."""
     url = base_url.rstrip("/") + path
-    deadline = time.monotonic() + POLL_TIMEOUT
+    timeout = timeout_sec if timeout_sec is not None else POLL_TIMEOUT
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         resp = requests.get(url, timeout=30)
         resp.raise_for_status()
@@ -602,4 +608,4 @@ def _poll_job_until_done(
             err = data.get("error", "Unknown error")
             raise RuntimeError(f"{label} job failed: {err}")
         time.sleep(POLL_INTERVAL)
-    raise TimeoutError(f"{label} job no completo en {POLL_TIMEOUT}s")
+    raise TimeoutError(f"{label} job no completo en {timeout}s")
