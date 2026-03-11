@@ -66,11 +66,18 @@ def build_subtitle_events(
     group_max: int = SUBTITLE_GROUP_MAX,
     y: int = DEFAULT_SUBTITLE_Y,
     font_family: Optional[str] = "Arial",
+    font_size: int = 52,
+    font_color: str = "#FFFFFF",
+    stroke_color: Optional[str] = None,
+    stroke_width: Optional[int] = None,
+    background_color: Optional[str] = "#000000",
+    background_opacity: float = 0.85,
 ) -> List[dict]:
     """
     Agrupación implacable: máximo 3 palabras por pantalla (techo rígido).
+    El primer evento empieza en t=0 para que el primer frame del video muestre avatar + subtítulo.
     Matemática estricta del karaoke: por cada palabra, duracion_cs = round((word.end - word.start) * 100).
-    String ASS estricto: {\\kf[duracion_cs]}[palabra] . Start = primera palabra start, End = última palabra end.
+    String ASS estricto: {\\kf[duracion_cs]}[palabra] . End = última palabra end.
     Si el texto se corta por límite de caracteres, se fuerza nuevo evento (no encimar).
     """
     events = []
@@ -108,9 +115,11 @@ def build_subtitle_events(
         # ASS: {\kf duracion_cs} = centésimas de segundo que esa palabra permanece resaltada (exacto con cada palabra)
         text = " ".join("{\\kf%d}%s" % (dcs, word) for dcs, word in text_parts)
         visible = " ".join(p[1] for p in text_parts)
-        # Siguiente grupo solo después de que el anterior termine de deletrearse (sin solapamiento)
+        # Primer evento: start=0 para que el primer frame muestre avatar + subtítulo. Resto: start de primera palabra.
         start_event = round(first.start, 2)
-        if events:
+        if not events:
+            start_event = 0.0
+        else:
             prev_end_karaoke = events[-1]["start"] + events[-1]["total_cs"] / 100.0
             start_event = max(start_event, round(prev_end_karaoke, 2))
         end_event = round(last.end, 2)
@@ -124,7 +133,7 @@ def build_subtitle_events(
             i += len(chunk)
             continue
         used_visible.add(visible)
-        events.append({
+        ev = {
             "type": "subtitle",
             "start": start_event,
             "end": end_event,
@@ -133,12 +142,17 @@ def build_subtitle_events(
             "style": "normal",
             "x": "center",
             "y": y,
-            "font_size": 52,
-            "font_color": "#FFFFFF",
+            "font_size": font_size,
+            "font_color": font_color,
             "font_family": font_family or "Arial",
-            "background_color": "#000000",
-            "background_opacity": 0.85,
-        })
+            "background_color": background_color,
+            "background_opacity": background_opacity,
+        }
+        if stroke_color is not None:
+            ev["stroke_color"] = stroke_color
+        if stroke_width is not None:
+            ev["stroke_width"] = stroke_width
+        events.append(ev)
         i += len(chunk)
     return events
 
@@ -351,6 +365,12 @@ def build_timeline(
     subtitle_y: int = DEFAULT_SUBTITLE_Y,
     overlay_y: int = DEFAULT_OVERLAY_Y,
     subtitle_font_family: Optional[str] = "Arial",
+    subtitle_font_size: Optional[int] = None,
+    subtitle_font_color: Optional[str] = None,
+    subtitle_stroke_color: Optional[str] = None,
+    subtitle_stroke_width: Optional[int] = None,
+    subtitle_background_color: Optional[str] = None,
+    subtitle_background_opacity: Optional[float] = None,
 ) -> Tuple[List[AssetPrompt], TimelinePart]:
     """
     Construye asset_prompts y timeline (duration + events) a partir de la lista
@@ -377,7 +397,20 @@ def build_timeline(
         asset_prompts = build_asset_prompts(keyword_positions)
         image_events = build_image_overlay_events(keyword_positions, y=overlay_y)
 
-    subtitle_events = build_subtitle_events(words, y=subtitle_y, font_family=subtitle_font_family)
+    subtitle_kw = {"y": subtitle_y, "font_family": subtitle_font_family}
+    if subtitle_font_size is not None:
+        subtitle_kw["font_size"] = subtitle_font_size
+    if subtitle_font_color is not None:
+        subtitle_kw["font_color"] = subtitle_font_color
+    if subtitle_stroke_color is not None:
+        subtitle_kw["stroke_color"] = subtitle_stroke_color
+    if subtitle_stroke_width is not None:
+        subtitle_kw["stroke_width"] = subtitle_stroke_width
+    if subtitle_background_color is not None:
+        subtitle_kw["background_color"] = subtitle_background_color
+    if subtitle_background_opacity is not None:
+        subtitle_kw["background_opacity"] = subtitle_background_opacity
+    subtitle_events = build_subtitle_events(words, **subtitle_kw)
 
     # Orden para que en FFmpeg los overlays se dibujen primero y los subtítulos encima (siempre visibles).
     image_sorted = sorted(image_events, key=lambda e: e["start"])

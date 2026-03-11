@@ -334,6 +334,8 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                 planner_body = {"overlays": overlays}
                 if use_style_transfer:
                     planner_body["use_style_transfer"] = True
+                if getattr(request, "subtitle_style", None):
+                    planner_body["subtitle_style"] = request.subtitle_style.model_dump()
                 planner_resp = _step(
                     "generating_timeline",
                     65,

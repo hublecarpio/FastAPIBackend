@@ -90,12 +90,13 @@ class FFmpegGraphBuilder:
         style_name = getattr(event, "style", None) or "normal"
         if style_name == "highlight":
             primary = "&H00FFFF00&"
-            font_size = ASS_FONT_SIZE + 4
+            font_size = getattr(event, "font_size", None) or (ASS_FONT_SIZE + 4)
         else:
             primary = self._rgb_to_ass_color(getattr(event, "font_color", None) or "#FFFFFF")
-            font_size = ASS_FONT_SIZE
+            font_size = getattr(event, "font_size", None) or ASS_FONT_SIZE
+        outline_colour = self._rgb_to_ass_color(getattr(event, "stroke_color", None) or "#000000")
+        outline = getattr(event, "stroke_width", None) if hasattr(event, "stroke_width") and getattr(event, "stroke_width") is not None else ASS_OUTLINE
         secondary = self._rgb_to_ass_color("#000000")
-        outline_colour = self._rgb_to_ass_color("#000000")
         back_colour = self._rgb_to_ass_color(
             getattr(event, "background_color", None) or "#000000"
         )
@@ -103,7 +104,7 @@ class FFmpegGraphBuilder:
         style_line = (
             f"Style: Default,{font_family},{font_size},"
             f"{primary},{secondary},{outline_colour},{back_colour},"
-            f"1,0,0,0,100,100,0,1,{ASS_OUTLINE},{ASS_SHADOW},{ASS_ALIGNMENT},"
+            f"1,0,0,0,100,100,0,1,{outline},{ASS_SHADOW},{ASS_ALIGNMENT},"
             f"{ASS_MARGIN_L},{ASS_MARGIN_R},{ASS_MARGIN_V}"
         )
         return style_line, vw, vh

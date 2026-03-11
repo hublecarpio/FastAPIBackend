@@ -33,6 +33,8 @@ class SubtitleEvent(TimelineEvent):
     font_family: Optional[str] = Field("Arial", description="Familia de fuente (ej. Arial, Open Sans)")
     background_color: Optional[str] = Field(None, pattern="^#[0-9A-Fa-f]{6}$")
     background_opacity: float = Field(0.7, ge=0, le=1)
+    stroke_color: Optional[str] = Field(None, pattern="^#[0-9A-Fa-f]{6}$")
+    stroke_width: Optional[int] = Field(None, ge=0, le=20)
 
 
 class ImageOverlayEvent(TimelineEvent):

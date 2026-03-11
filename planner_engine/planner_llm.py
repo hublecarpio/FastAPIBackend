@@ -84,6 +84,12 @@ def build_timeline_with_llm(
     overlay_y: int = DEFAULT_OVERLAY_Y,
     subtitle_font_family: Optional[str] = "Arial",
     use_style_transfer: bool = False,
+    subtitle_font_size: Optional[int] = None,
+    subtitle_font_color: Optional[str] = None,
+    subtitle_stroke_color: Optional[str] = None,
+    subtitle_stroke_width: Optional[int] = None,
+    subtitle_background_color: Optional[str] = None,
+    subtitle_background_opacity: Optional[float] = None,
 ) -> Tuple[List[AssetPrompt], TimelinePart]:
     """
     Construye asset_prompts con LLM (prompts mejorados) y timeline con heurísticas.
@@ -94,6 +100,18 @@ def build_timeline_with_llm(
 
     if not words:
         return [], TimelinePart(duration=duration, events=[])
+
+    _timeline_fallback_kw = dict(
+        subtitle_y=subtitle_y,
+        overlay_y=overlay_y,
+        subtitle_font_family=subtitle_font_family,
+        subtitle_font_size=subtitle_font_size,
+        subtitle_font_color=subtitle_font_color,
+        subtitle_stroke_color=subtitle_stroke_color,
+        subtitle_stroke_width=subtitle_stroke_width,
+        subtitle_background_color=subtitle_background_color,
+        subtitle_background_opacity=subtitle_background_opacity,
+    )
 
     # Prioridad: frases completas (contexto por segmento ~7s). Fallback: keywords.
     phrase_windows = get_phrase_windows(words, duration)
@@ -120,7 +138,7 @@ def build_timeline_with_llm(
     else:
         keyword_positions = get_keyword_positions(words)
         if not keyword_positions:
-            return build_timeline(words, duration, subtitle_y=subtitle_y, overlay_y=overlay_y, subtitle_font_family=subtitle_font_family)
+            return build_timeline(words, duration, **_timeline_fallback_kw)
         max_images = min(math.ceil(duration / MAX_IMAGES_INTERVAL_SECONDS), MAX_IMAGES_ABSOLUTE)
         if len(keyword_positions) > max_images:
             step = len(keyword_positions) / max_images
@@ -147,7 +165,7 @@ def build_timeline_with_llm(
     api_key = __import__("os").environ.get("OPENAI_API_KEY", "").strip()
     if not api_key:
         logger.warning("OPENAI_API_KEY no configurado, usando heurísticas para planner")
-        return build_timeline(words, duration, subtitle_y=subtitle_y, overlay_y=overlay_y, subtitle_font_family=subtitle_font_family)
+        return build_timeline(words, duration, **_timeline_fallback_kw)
 
     try:
         from openai import OpenAI
@@ -181,7 +199,7 @@ def build_timeline_with_llm(
         expected_count = len(phrase_windows) if use_phrases else len(keyword_positions)
         if len(raw_prompts) != expected_count:
             logger.warning("LLM devolvió %s prompts, se esperaban %s; usando heurísticas", len(raw_prompts), expected_count)
-            return build_timeline(words, duration, subtitle_y=subtitle_y, overlay_y=overlay_y, subtitle_font_family=subtitle_font_family)
+            return build_timeline(words, duration, **_timeline_fallback_kw)
 
         asset_prompts = []
         if use_phrases:
@@ -220,9 +238,22 @@ def build_timeline_with_llm(
                     asset_prompts.append(AssetPrompt(prompt=prompt_text, start=start_val, end=end_val))
     except Exception as e:
         logger.warning("Planner LLM falló (%s), usando heurísticas", e)
-        return build_timeline(words, duration, subtitle_y=subtitle_y, overlay_y=overlay_y, subtitle_font_family=subtitle_font_family)
+        return build_timeline(words, duration, **_timeline_fallback_kw)
 
-    subtitle_events = build_subtitle_events(words, y=subtitle_y, font_family=subtitle_font_family)
+    _subtitle_kw = {"y": subtitle_y, "font_family": subtitle_font_family}
+    if subtitle_font_size is not None:
+        _subtitle_kw["font_size"] = subtitle_font_size
+    if subtitle_font_color is not None:
+        _subtitle_kw["font_color"] = subtitle_font_color
+    if subtitle_stroke_color is not None:
+        _subtitle_kw["stroke_color"] = subtitle_stroke_color
+    if subtitle_stroke_width is not None:
+        _subtitle_kw["stroke_width"] = subtitle_stroke_width
+    if subtitle_background_color is not None:
+        _subtitle_kw["background_color"] = subtitle_background_color
+    if subtitle_background_opacity is not None:
+        _subtitle_kw["background_opacity"] = subtitle_background_opacity
+    subtitle_events = build_subtitle_events(words, **_subtitle_kw)
     image_events = build_image_overlay_events_from_phrases(phrase_windows, y=overlay_y) if use_phrases else build_image_overlay_events(keyword_positions, y=overlay_y)
     all_events = subtitle_events + image_events
     all_events.sort(key=lambda e: (e["start"], e.get("type", "")))

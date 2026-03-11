@@ -9,7 +9,7 @@ import os
 from fastapi import APIRouter, HTTPException
 
 from .models import GenerateTimelineRequest, GenerateTimelineResponse
-from .timeline_builder import build_timeline
+from .timeline_builder import build_timeline, DEFAULT_SUBTITLE_Y
 from .planner_llm import build_timeline_with_llm
 
 
@@ -41,6 +41,24 @@ def generate_timeline(request: GenerateTimelineRequest):
 
         font = getattr(request, "subtitle_font_family", None) or "Arial"
         use_style_transfer = getattr(request, "use_style_transfer", None) or False
+        st = getattr(request, "subtitle_style", None) or {}
+        subtitle_y = st.get("y") if st.get("y") is not None else DEFAULT_SUBTITLE_Y
+        subtitle_font_size = st.get("font_size")
+        subtitle_font_color = st.get("font_color")
+        subtitle_stroke_color = st.get("stroke_color")
+        subtitle_stroke_width = st.get("stroke_width")
+        subtitle_bg_color = st.get("background_color")
+        subtitle_bg_opacity = st.get("background_opacity")
+        timeline_kw = dict(
+            subtitle_y=subtitle_y,
+            subtitle_font_family=font,
+            subtitle_font_size=subtitle_font_size,
+            subtitle_font_color=subtitle_font_color,
+            subtitle_stroke_color=subtitle_stroke_color,
+            subtitle_stroke_width=subtitle_stroke_width,
+            subtitle_background_color=subtitle_bg_color,
+            subtitle_background_opacity=subtitle_bg_opacity,
+        )
         if _use_planner_llm():
             asset_prompts, timeline = build_timeline_with_llm(
                 words,
@@ -48,9 +66,16 @@ def generate_timeline(request: GenerateTimelineRequest):
                 job_id=None,
                 subtitle_font_family=font,
                 use_style_transfer=use_style_transfer,
+                subtitle_y=subtitle_y,
+                subtitle_font_size=subtitle_font_size,
+                subtitle_font_color=subtitle_font_color,
+                subtitle_stroke_color=subtitle_stroke_color,
+                subtitle_stroke_width=subtitle_stroke_width,
+                subtitle_background_color=subtitle_bg_color,
+                subtitle_background_opacity=subtitle_bg_opacity,
             )
         else:
-            asset_prompts, timeline = build_timeline(words, duration=duration, subtitle_font_family=font)
+            asset_prompts, timeline = build_timeline(words, duration=duration, **timeline_kw)
         return GenerateTimelineResponse(asset_prompts=asset_prompts, timeline=timeline)
 
     except HTTPException:
