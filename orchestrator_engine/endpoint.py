@@ -8,7 +8,7 @@ import threading
 from fastapi import APIRouter, HTTPException
 
 from .job_manager import JobStatus, create_job, get_job, update_job
-from .models import JobStatusResponse, OrchestrateRenderRequest, OrchestrateRenderResponse, SubtitleStyleRequest
+from .models import JobStatusResponse, OrchestrateRenderRequest, OrchestrateRenderResponse, StyledWord, SubtitleStyleRequest
 from .workflow_runner import run_workflow
 
 
@@ -27,6 +27,8 @@ def render(request: OrchestrateRenderRequest):
             "avatar_ids": request.avatar_ids,
             "style": request.style,
             "subtitle_style": request.subtitle_style.model_dump() if request.subtitle_style else None,
+            "styled_words": [w.model_dump() for w in request.styled_words] if request.styled_words else None,
+            "script_marked": request.script_marked,
         }
         job_id = create_job(payload=payload)
         thread = threading.Thread(target=run_workflow, args=(job_id, request), kwargs={"resume": False}, daemon=True)
@@ -71,8 +73,14 @@ def resume_job(job_id: str):
     if not script or not avatar_ids:
         raise HTTPException(status_code=400, detail="Job payload missing script or avatar_ids, cannot resume")
     subtitle_style = SubtitleStyleRequest(**payload["subtitle_style"]) if payload.get("subtitle_style") else None
+    styled_words = [StyledWord(**w) for w in payload["styled_words"]] if payload.get("styled_words") else None
     request = OrchestrateRenderRequest(
-        script=script, avatar_ids=avatar_ids, style=payload.get("style"), subtitle_style=subtitle_style
+        script=script,
+        avatar_ids=avatar_ids,
+        style=payload.get("style"),
+        subtitle_style=subtitle_style,
+        styled_words=styled_words,
+        script_marked=payload.get("script_marked"),
     )
     update_job(job_id, status=JobStatus.RUNNING, error=None)
     thread = threading.Thread(target=run_workflow, args=(job_id, request), kwargs={"resume": True}, daemon=True)
@@ -99,8 +107,14 @@ def restart_job(job_id: str):
     if not script or not avatar_ids:
         raise HTTPException(status_code=400, detail="Job payload missing script or avatar_ids, cannot restart")
     subtitle_style = SubtitleStyleRequest(**payload["subtitle_style"]) if payload.get("subtitle_style") else None
+    styled_words = [StyledWord(**w) for w in payload["styled_words"]] if payload.get("styled_words") else None
     request = OrchestrateRenderRequest(
-        script=script, avatar_ids=avatar_ids, style=payload.get("style"), subtitle_style=subtitle_style
+        script=script,
+        avatar_ids=avatar_ids,
+        style=payload.get("style"),
+        subtitle_style=subtitle_style,
+        styled_words=styled_words,
+        script_marked=payload.get("script_marked"),
     )
     update_job(job_id, status=JobStatus.RUNNING, clear_error=True)
     thread = threading.Thread(target=run_workflow, args=(job_id, request), kwargs={"resume": True}, daemon=True)
@@ -140,8 +154,14 @@ def rerender_job(job_id: str):
         progress=70,
     )
     subtitle_style = SubtitleStyleRequest(**payload["subtitle_style"]) if payload.get("subtitle_style") else None
+    styled_words = [StyledWord(**w) for w in payload["styled_words"]] if payload.get("styled_words") else None
     request = OrchestrateRenderRequest(
-        script=script, avatar_ids=avatar_ids, style=payload.get("style"), subtitle_style=subtitle_style
+        script=script,
+        avatar_ids=avatar_ids,
+        style=payload.get("style"),
+        subtitle_style=subtitle_style,
+        styled_words=styled_words,
+        script_marked=payload.get("script_marked"),
     )
     thread = threading.Thread(target=run_workflow, args=(job_id, request), kwargs={"resume": True}, daemon=True)
     thread.start()
@@ -178,8 +198,14 @@ def rerender_styled_job(job_id: str):
         progress=70,
     )
     subtitle_style = SubtitleStyleRequest(**payload["subtitle_style"]) if payload.get("subtitle_style") else None
+    styled_words = [StyledWord(**w) for w in payload["styled_words"]] if payload.get("styled_words") else None
     request = OrchestrateRenderRequest(
-        script=script, avatar_ids=avatar_ids, style=payload.get("style"), subtitle_style=subtitle_style
+        script=script,
+        avatar_ids=avatar_ids,
+        style=payload.get("style"),
+        subtitle_style=subtitle_style,
+        styled_words=styled_words,
+        script_marked=payload.get("script_marked"),
     )
     thread = threading.Thread(
         target=run_workflow,

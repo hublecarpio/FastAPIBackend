@@ -81,6 +81,7 @@ def build_timeline_with_llm(
     subtitle_stroke_width: Optional[int] = None,
     subtitle_background_color: Optional[str] = None,
     subtitle_background_opacity: Optional[float] = None,
+    styled_words: Optional[List[dict]] = None,
 ) -> Tuple[List[AssetPrompt], TimelinePart]:
     """
     Construye asset_prompts con LLM (prompts mejorados) y timeline con heurísticas.
@@ -102,6 +103,7 @@ def build_timeline_with_llm(
         subtitle_stroke_width=subtitle_stroke_width,
         subtitle_background_color=subtitle_background_color,
         subtitle_background_opacity=subtitle_background_opacity,
+        styled_words=styled_words,
     )
 
     # Prioridad: frases completas (contexto por segmento ~7s). Fallback: keywords.
@@ -244,6 +246,8 @@ def build_timeline_with_llm(
         _subtitle_kw["background_color"] = subtitle_background_color
     if subtitle_background_opacity is not None:
         _subtitle_kw["background_opacity"] = subtitle_background_opacity
+    if styled_words is not None:
+        _subtitle_kw["styled_words"] = styled_words
     subtitle_events = build_subtitle_events(words, **_subtitle_kw)
     image_events = build_image_overlay_events_from_phrases(phrase_windows, y=overlay_y) if use_phrases else build_image_overlay_events(keyword_positions, y=overlay_y)
     all_events = subtitle_events + image_events

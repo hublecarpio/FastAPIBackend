@@ -12,11 +12,13 @@ Lanza un job de render completo (TTS, karaoke, HeyGen, planner, assets, event re
 
 | Campo | Tipo | Obligatorio | Descripción |
 |-------|------|-------------|-------------|
-| `script` | string | **Sí** | Guion para TTS y subtítulos. |
+| `script` | string | **Sí*** | Guion para TTS y subtítulos. *Puede omitirse si se envía `script_marked` (se obtiene del parseo). |
 | `avatar_id` | string | No* | Un solo avatar (compatibilidad). Se convierte a `avatar_ids`. |
 | `avatar_ids` | string[] | No* | Lista de IDs de avatar. Se rota por segmento. *Debe haber al menos uno de `avatar_id` o `avatar_ids`. |
 | `style` | string | No | Estilo opcional (ej. "corporativo"). Uso dependiente del pipeline. |
 | `subtitle_style` | object | No | **Opcional.** Personalización de subtítulos. Si se omite o se envía vacío, se usan los valores por defecto del servicio de karaoke. |
+| `styled_words` | array | No | Lista de `{ "word": string, "style": "highlight" \| "impact" \| "script" }` para aplicar estilos por palabra en los subtítulos (ASS). Se combina con el planner para generar `word_styles` en cada evento. |
+| `script_marked` | string | No | Guion con etiquetas de estilo. Si se envía, se parsea y se obtienen `script` (texto plano) y `styled_words` antes de TTS/karaoke. Etiquetas: `[highlight]...[/highlight]`, `[impact]...[/impact]`, `[script]...[/script]`. Si se usa, no es necesario enviar `script` ni `styled_words` por separado para esas palabras. |
 
 #### Objeto `subtitle_style` (todos los campos opcionales)
 
@@ -76,6 +78,32 @@ Solo se envían los campos que quieras personalizar. El resto usa los defaults d
 }
 ```
 
+### Ejemplo con estilos por palabra (`styled_words`)
+
+```json
+{
+  "script": "Bienvenidos al evento. Hoy hablaremos de impacto.",
+  "avatar_ids": ["avatar-id-heygen"],
+  "styled_words": [
+    { "word": "Bienvenidos", "style": "highlight" },
+    { "word": "impacto", "style": "impact" }
+  ]
+}
+```
+
+### Ejemplo con guion marcado (`script_marked`)
+
+En lugar de enviar `script` + `styled_words` a mano, puedes enviar un único texto con etiquetas; el parser extrae el texto plano y la lista de palabras con estilo.
+
+```json
+{
+  "script_marked": "Hola a todos. [highlight]Esto es importante.[/highlight] Y esto es [impact]clave.[/impact]",
+  "avatar_ids": ["avatar-id-heygen"]
+}
+```
+
+El resultado es equivalente a `script: "Hola a todos. Esto es importante. Y esto es clave."` con `styled_words` para "Esto", "es", "importante", "clave" con los estilos indicados.
+
 ### Response 200
 
 ```json
@@ -101,7 +129,7 @@ Devuelve el estado del job y el payload completo (incluido `subtitle_style` si s
 | `progress` | number | 0–100. |
 | `result_url` | string | URL del video final (cuando `status == COMPLETED`). |
 | `error` | string | Mensaje de error (cuando `status == FAILED`). |
-| `payload_json` | object | Payload completo: `script`, `avatar_ids`, `style`, `subtitle_style`, `audio_url`, `overlays`, `timeline`, `asset_urls`, `base_video_url`, `result_url`, etc. |
+| `payload_json` | object | Payload completo: `script`, `avatar_ids`, `style`, `subtitle_style`, `styled_words`, `script_marked`, `audio_url`, `overlays`, `timeline`, `asset_urls`, `base_video_url`, `result_url`, etc. |
 
 ---
 

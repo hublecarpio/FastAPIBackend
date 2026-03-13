@@ -49,6 +49,7 @@ def generate_timeline(request: GenerateTimelineRequest):
         subtitle_stroke_width = st.get("stroke_width")
         subtitle_bg_color = st.get("background_color")
         subtitle_bg_opacity = st.get("background_opacity")
+        styled_words = getattr(request, "styled_words", None)
         timeline_kw = dict(
             subtitle_y=subtitle_y,
             subtitle_font_family=font,
@@ -58,6 +59,7 @@ def generate_timeline(request: GenerateTimelineRequest):
             subtitle_stroke_width=subtitle_stroke_width,
             subtitle_background_color=subtitle_bg_color,
             subtitle_background_opacity=subtitle_bg_opacity,
+            styled_words=styled_words,
         )
         if _use_planner_llm():
             asset_prompts, timeline = build_timeline_with_llm(
@@ -73,6 +75,7 @@ def generate_timeline(request: GenerateTimelineRequest):
                 subtitle_stroke_width=subtitle_stroke_width,
                 subtitle_background_color=subtitle_bg_color,
                 subtitle_background_opacity=subtitle_bg_opacity,
+                styled_words=styled_words,
             )
         else:
             asset_prompts, timeline = build_timeline(words, duration=duration, **timeline_kw)

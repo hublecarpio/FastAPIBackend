@@ -33,11 +33,13 @@ class GenerateTimelineRequest(BaseModel):
     Si se envía 'overlays' (respuesta cruda del karaoke), se convierte a 'words' internamente.
     use_style_transfer: experimental, planner devuelve solo visual_concept para Image-to-Image.
     subtitle_style: opcional; dict con y, font_size, font_color, stroke_color, stroke_width, background_color, background_opacity (pipeline render).
+    styled_words: opcional; lista de {"word": str, "style": "highlight"|"impact"|"script"} para estilos por palabra en ASS.
     """
     words: List[KaraokeWord] = Field(..., min_length=1, description="Palabras con timing")
     subtitle_font_family: Optional[str] = Field("Arial", description="Fuente para subtítulos (ej. Arial, Open Sans)")
     use_style_transfer: Optional[bool] = Field(False, description="Experimental: solo visual_concept para transferencia de estilo")
     subtitle_style: Optional[dict] = Field(None, description="Estilo de subtítulos: y, font_size, font_color, stroke_color, stroke_width, background_color, background_opacity")
+    styled_words: Optional[List[dict]] = Field(None, description="Palabras con estilo: [{\"word\": \"...\", \"style\": \"highlight\"|\"impact\"|\"script\"}]")
 
     @model_validator(mode="before")
     @classmethod

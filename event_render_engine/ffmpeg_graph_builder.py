@@ -27,6 +27,12 @@ ASS_OUTLINE = 3
 ASS_SHADOW = 2
 ASS_ALIGNMENT = 5  # Centro de pantalla
 
+# Estilos adicionales para word_styles (nombres deben coincidir con \\r en diálogos)
+ASS_STYLE_HIGHLIGHT_COLOUR = "&H00FFFF00&"  # Amarillo
+ASS_STYLE_HIGHLIGHT_FONT_SIZE = 56
+ASS_STYLE_IMPACT_SCALE = 120  # ScaleX/ScaleY %
+ASS_STYLE_SCRIPT_FONT = "DejaVu Serif"  # Fuente distinta para "script"
+
 
 class FFmpegGraphBuilder:
     """Construye comandos filter_complex para FFmpeg basados en timeline"""
@@ -149,6 +155,65 @@ class FFmpegGraphBuilder:
             return ""
         return re.sub(r"\\?{\\[^}]*}", "", text).strip()
 
+    def _build_v4_styles_multi(self, first_event: SubtitleEvent) -> str:
+        """Genera [V4+ Styles] con Default, Highlight, Impact, Script (para word_styles)."""
+        primary = self._rgb_to_ass_color(getattr(first_event, "font_color", None) or "#FFFFFF")
+        outline_colour = self._rgb_to_ass_color(getattr(first_event, "stroke_color", None) or "#000000")
+        outline = getattr(first_event, "stroke_width", None) if getattr(first_event, "stroke_width", None) is not None else ASS_OUTLINE
+        back_colour = self._rgb_to_ass_color(getattr(first_event, "background_color", None) or "#000000")
+        font_family = getattr(first_event, "font_family", None) or "DejaVu Sans Bold"
+        font_size = getattr(first_event, "font_size", None) or ASS_FONT_SIZE
+        # Default
+        default_line = (
+            f"Style: Default,{font_family},{font_size},"
+            f"{primary},&H00000000&,{outline_colour},{back_colour},"
+            f"0,0,0,0,100,100,0,1,{outline},{ASS_SHADOW},{ASS_ALIGNMENT},"
+            f"{ASS_MARGIN_L},{ASS_MARGIN_R},{ASS_MARGIN_V}\n"
+        )
+        # Highlight: amarillo, bold, algo más grande
+        highlight_line = (
+            f"Style: Highlight,{font_family},{ASS_STYLE_HIGHLIGHT_FONT_SIZE},"
+            f"{ASS_STYLE_HIGHLIGHT_COLOUR},&H00000000&,{outline_colour},{back_colour},"
+            f"1,0,0,0,100,100,0,1,{outline},{ASS_SHADOW},{ASS_ALIGNMENT},"
+            f"{ASS_MARGIN_L},{ASS_MARGIN_R},{ASS_MARGIN_V}\n"
+        )
+        # Impact: mismo color, escala mayor
+        impact_line = (
+            f"Style: Impact,{font_family},{font_size},"
+            f"{primary},&H00000000&,{outline_colour},{back_colour},"
+            f"1,0,0,0,{ASS_STYLE_IMPACT_SCALE},{ASS_STYLE_IMPACT_SCALE},0,1,{outline},{ASS_SHADOW},{ASS_ALIGNMENT},"
+            f"{ASS_MARGIN_L},{ASS_MARGIN_R},{ASS_MARGIN_V}\n"
+        )
+        # Script: fuente serif
+        script_line = (
+            f"Style: Script,{ASS_STYLE_SCRIPT_FONT},{font_size},"
+            f"{primary},&H00000000&,{outline_colour},{back_colour},"
+            f"0,1,0,0,100,100,0,1,{outline},{ASS_SHADOW},{ASS_ALIGNMENT},"
+            f"{ASS_MARGIN_L},{ASS_MARGIN_R},{ASS_MARGIN_V}\n"
+        )
+        return default_line + highlight_line + impact_line + script_line
+
+    def _dialogue_text_with_word_styles(self, ev: SubtitleEvent) -> str:
+        """Construye el texto del Dialogue inyectando {\\rStyleName} por palabra según word_styles."""
+        text = ev.text or ""
+        word_styles = getattr(ev, "word_styles", None) or []
+        if not word_styles:
+            return text.replace("\n", "\\N")
+        # Tokens: ({\kfN}, word) en orden
+        tokens = re.findall(r"({\\kf\d+})(\S+)", text)
+        if len(tokens) != len(word_styles):
+            return text.replace("\n", "\\N")
+        parts = []
+        for (kf_tag, word), ws in zip(tokens, word_styles):
+            style = (ws.get("style") or "normal").strip().lower()
+            if style == "normal":
+                style_name = "Default"
+            else:
+                style_name = style.capitalize()
+            parts.append("{\\r" + style_name + "}" + kf_tag + word)
+        result = " ".join(parts).replace("\n", "\\N")
+        return result
+
     def build_single_ass_filter_for_all(
         self, subtitle_events: List[SubtitleEvent], video_input: str
     ) -> Tuple[str, str, str]:
@@ -175,17 +240,25 @@ class FFmpegGraphBuilder:
 
         stream_ref = self._create_stream_ref("subtitle")
         first = subtitle_events[0]
-        style_line, vw, vh = self._style_params_from_event(first)
+        use_multi_style = any(getattr(ev, "word_styles", None) for ev in subtitle_events)
+        if use_multi_style:
+            style_block = self._build_v4_styles_multi(first)
+        else:
+            style_line, _, _ = self._style_params_from_event(first)
+            style_block = style_line + "\n"
+        vw, vh = self._get_video_dimensions()
         dialogue_lines = []
         for ev in subtitle_events:
-            # Offset solo al inicio (anticipar aparición); el end no se recorta para no cortar la última palabra
             start_adj = max(0.0, ev.start + KARAOKE_OFFSET)
             end_adj = max(0.0, ev.end)
             if end_adj <= start_adj:
                 end_adj = start_adj + 0.1
             start_time = self._format_ass_time(start_adj)
             end_time = self._format_ass_time(end_adj)
-            text_escaped = (ev.text or "").replace("\n", "\\N")
+            if use_multi_style and getattr(ev, "word_styles", None):
+                text_escaped = self._dialogue_text_with_word_styles(ev)
+            else:
+                text_escaped = (ev.text or "").replace("\n", "\\N")
             dialogue_lines.append(
                 f"Dialogue: 0,{start_time},{end_time},Default,,0,0,0,,{text_escaped}"
             )
@@ -198,7 +271,7 @@ class FFmpegGraphBuilder:
             "\n"
             "[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
-            f"{style_line}\n\n"
+            f"{style_block}\n"
             "[Events]\n"
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
             + "\n".join(dialogue_lines) + "\n"

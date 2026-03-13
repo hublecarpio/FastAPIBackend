@@ -7,7 +7,7 @@ version: '3.8'
 
 services:
   video-api:
-    image: iamhuble/video-generator-api:v3-orchestrator-gemini
+    image: iamhuble/video-generator-api:v3-orchestrator-gemini-v2
     environment:
       - PYTHONUNBUFFERED=1
       - OPENAI_API_KEY=${OPENAI_API_KEY}

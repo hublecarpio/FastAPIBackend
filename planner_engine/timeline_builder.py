@@ -73,6 +73,7 @@ def build_subtitle_events(
     stroke_width: Optional[int] = None,
     background_color: Optional[str] = "#000000",
     background_opacity: float = 0.85,
+    styled_words: Optional[List[dict]] = None,
 ) -> List[dict]:
     """
     Agrupación implacable: máximo 3 palabras por pantalla (techo rígido).
@@ -153,6 +154,19 @@ def build_subtitle_events(
             ev["stroke_color"] = stroke_color
         if stroke_width is not None:
             ev["stroke_width"] = stroke_width
+        # word_styles: una entrada por palabra del evento (mismo orden); match por texto en styled_words (primera coincidencia).
+        event_words = [p[1] for p in text_parts]
+        word_styles_list = []
+        for w in event_words:
+            style = "normal"
+            if styled_words:
+                w_norm = (w or "").strip().lower()
+                for sw in styled_words:
+                    if (sw.get("word") or "").strip().lower() == w_norm:
+                        style = sw.get("style") or "normal"
+                        break
+            word_styles_list.append({"word": w, "style": style})
+        ev["word_styles"] = word_styles_list
         events.append(ev)
         i += len(chunk)
     return events
@@ -441,6 +455,7 @@ def build_timeline(
     subtitle_stroke_width: Optional[int] = None,
     subtitle_background_color: Optional[str] = None,
     subtitle_background_opacity: Optional[float] = None,
+    styled_words: Optional[List[dict]] = None,
 ) -> Tuple[List[AssetPrompt], TimelinePart]:
     """
     Construye asset_prompts y timeline (duration + events) a partir de la lista
@@ -480,6 +495,8 @@ def build_timeline(
         subtitle_kw["background_color"] = subtitle_background_color
     if subtitle_background_opacity is not None:
         subtitle_kw["background_opacity"] = subtitle_background_opacity
+    if styled_words is not None:
+        subtitle_kw["styled_words"] = styled_words
     subtitle_events = build_subtitle_events(words, **subtitle_kw)
 
     # Orden para que en FFmpeg los overlays se dibujen primero y los subtítulos encima (siempre visibles).

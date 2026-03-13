@@ -16,6 +16,7 @@ import requests
 from .config import get_config
 from .job_manager import JobStatus, get_job, update_job
 from .models import OrchestrateRenderRequest
+from .script_style import parse_marked_script
 from .storage import upload_bytes, upload_file
 from .eleven_client import generate_tts
 from .heygen_client import generate_video_from_audio
@@ -214,6 +215,14 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
         job_data = get_job(job_id) or {}
         payload = dict((job_data.get("payload_json") or job_data.get("payload") or {}))
 
+        # Si viene script_marked, parsear y rellenar script + styled_words en payload antes de TTS/karaoke.
+        script_marked = getattr(request, "script_marked", None)
+        if script_marked:
+            plain_script, parsed_styled_words = parse_marked_script(script_marked)
+            _merge_payload(job_id, payload, script=plain_script, styled_words=parsed_styled_words)
+
+        script_for_pipeline = payload.get("script", request.script)
+
         def _step(name: str, progress: int, fn, *args, **kwargs):
             update_job(job_id, status=JobStatus.RUNNING, current_step=name, progress=progress)
             for attempt in range(1, MAX_RETRIES + 1):
@@ -239,7 +248,7 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                 update_job(job_id, current_step="uploading_audio", progress=10)
                 logger.info("Skip generating_audio/uploading_audio (audio_url ya en payload)")
             else:
-                audio_bytes = _step("generating_audio", 5, generate_tts, request.script)
+                audio_bytes = _step("generating_audio", 5, generate_tts, script_for_pipeline)
                 if not audio_bytes or len(audio_bytes) < 100:
                     raise RuntimeError("TTS devolvio audio vacio")
                 audio_url = _step(
@@ -258,7 +267,7 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                 update_job(job_id, current_step="generating_karaoke", progress=20)
                 logger.info("Skip generating_karaoke (overlays ya en payload)")
             else:
-                karaoke_body = {"audio_url": audio_url, "script": request.script, "mode": "highlight"}
+                karaoke_body = {"audio_url": audio_url, "script": script_for_pipeline, "mode": "highlight"}
                 if getattr(request, "subtitle_style", None):
                     for k, v in request.subtitle_style.model_dump().items():
                         if v is not None:
@@ -336,6 +345,11 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                     planner_body["use_style_transfer"] = True
                 if getattr(request, "subtitle_style", None):
                     planner_body["subtitle_style"] = request.subtitle_style.model_dump()
+                styled_words_list = payload.get("styled_words")
+                if styled_words_list is None and getattr(request, "styled_words", None):
+                    styled_words_list = [w.model_dump() for w in request.styled_words]
+                if styled_words_list:
+                    planner_body["styled_words"] = styled_words_list
                 planner_resp = _step(
                     "generating_timeline",
                     65,

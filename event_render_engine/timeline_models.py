@@ -35,6 +35,7 @@ class SubtitleEvent(TimelineEvent):
     background_opacity: float = Field(0.7, ge=0, le=1)
     stroke_color: Optional[str] = Field(None, pattern="^#[0-9A-Fa-f]{6}$")
     stroke_width: Optional[int] = Field(None, ge=0, le=20)
+    word_styles: Optional[List[dict]] = Field(None, description="Por palabra: [{\"word\": \"...\", \"style\": \"highlight\"|\"impact\"|\"script\"|\"normal\"}]")
 
 
 class ImageOverlayEvent(TimelineEvent):
