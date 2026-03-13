@@ -17,7 +17,7 @@ Lanza un job de render completo (TTS, karaoke, HeyGen, planner, assets, event re
 | `avatar_ids` | string[] | No* | Lista de IDs de avatar. Se rota por segmento. *Debe haber al menos uno de `avatar_id` o `avatar_ids`. |
 | `style` | string | No | Estilo opcional (ej. "corporativo"). Uso dependiente del pipeline. |
 | `subtitle_style` | object | No | **Opcional.** Personalización de subtítulos. Si se omite o se envía vacío, se usan los valores por defecto del servicio de karaoke. |
-| `styled_words` | array | No | Lista de `{ "word": string, "style": "highlight" \| "impact" \| "script" }` para aplicar estilos por palabra en los subtítulos (ASS). Se combina con el planner para generar `word_styles` en cada evento. |
+| `styled_words` | array | No | Lista de `{ "word": string, "style": "highlight" \| "impact" \| "script" }` para aplicar estilos por palabra en los subtítulos (ASS). Si se omite (y también `script_marked`), el sistema **detecta automáticamente** palabras a resaltar (LLM si hay OPENAI_API_KEY, si no heurística). |
 | `script_marked` | string | No | Guion con etiquetas de estilo. Si se envía, se parsea y se obtienen `script` (texto plano) y `styled_words` antes de TTS/karaoke. Etiquetas: `[highlight]...[/highlight]`, `[impact]...[/impact]`, `[script]...[/script]`. Si se usa, no es necesario enviar `script` ni `styled_words` por separado para esas palabras. |
 
 #### Objeto `subtitle_style` (todos los campos opcionales)
@@ -40,6 +40,8 @@ Solo se envían los campos que quieras personalizar. El resto usa los defaults d
 | `style_prompt` | string | Descripción para que la IA genere estilo (ej. "estilo TikTok neón"). Si se omite, no se usa generación por IA. |
 
 ### Ejemplo mínimo (sin personalizar subtítulos)
+
+Con solo `script` y `avatar_ids` el pipeline genera el video y **aplica estilos por palabra de forma automática** (detección de palabras clave/impacto/script). No hace falta enviar `styled_words` ni `script_marked`.
 
 ```json
 {

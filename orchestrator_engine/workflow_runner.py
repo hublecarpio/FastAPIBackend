@@ -16,6 +16,7 @@ import requests
 from .config import get_config
 from .job_manager import JobStatus, get_job, update_job
 from .models import OrchestrateRenderRequest
+from .auto_style_words import detect_styled_words
 from .script_style import parse_marked_script
 from .storage import upload_bytes, upload_file
 from .eleven_client import generate_tts
@@ -222,6 +223,11 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
             _merge_payload(job_id, payload, script=plain_script, styled_words=parsed_styled_words)
 
         script_for_pipeline = payload.get("script", request.script)
+        # Fallback: si no hay styled_words ni script_marked, detectar automáticamente palabras a estilizar.
+        if not payload.get("styled_words") and not getattr(request, "styled_words", None) and (script_for_pipeline or "").strip():
+            auto_styled = detect_styled_words(script_for_pipeline or "")
+            if auto_styled:
+                _merge_payload(job_id, payload, styled_words=auto_styled)
 
         def _step(name: str, progress: int, fn, *args, **kwargs):
             update_job(job_id, status=JobStatus.RUNNING, current_step=name, progress=progress)
