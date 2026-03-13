@@ -24,6 +24,7 @@ from .timeline_builder import (
     build_image_overlay_events_from_phrases,
     build_subtitle_events,
     build_image_overlay_events,
+    word_to_prompt,
     DEFAULT_SUBTITLE_Y,
     DEFAULT_OVERLAY_Y,
     MAX_IMAGES_ABSOLUTE,
@@ -61,19 +62,9 @@ _RICH_FALLBACK_SUFFIX = (
 
 
 def _visual_concept_to_fallback_prompt(visual_concept: str) -> str:
-    """Convierte visual_concept en prompt inglés largo para fallback cuando Gemini NO_IMAGE."""
+    """Fallback determinista: usa el template maestro del planner (word_to_prompt)."""
     c = (visual_concept or "").strip()
-    if not c:
-        return (
-            "Wide shot of a professional scene with clear subject and composition, dramatic backlight, "
-            "cinematic style, 4k high detail sharp focus, professional quality."
-            + _RICH_FALLBACK_SUFFIX
-        )
-    return (
-        f"Wide shot featuring {c}, clear subject and composition, soft professional lighting, "
-        f"cinematic style, 4k high detail sharp focus."
-        + _RICH_FALLBACK_SUFFIX
-    )
+    return word_to_prompt(c or "a realistic startup office moment")
 
 
 def build_timeline_with_llm(

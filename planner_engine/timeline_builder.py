@@ -29,6 +29,7 @@ PHRASE_WINDOW_SECONDS = 10.0
 # Anticipación del overlay respecto a la palabra clave (segundos). 0.4 = imágenes aparecen antes del audio.
 ASSET_LEAD_SECONDS = 0.4
 MIN_GAP_BETWEEN_OVERLAYS = 0.01
+FIRST_ASSET_DELAY_SECONDS = 2.0
 
 # Posición Y por defecto para subtítulos (referencia 1080p; se escala a la resolución del video).
 DEFAULT_SUBTITLE_Y = 920
@@ -158,12 +159,77 @@ def build_subtitle_events(
 
 
 def word_to_prompt(word: str) -> str:
-    """Convierte una palabra clave en una descripción visual larga y consistente para generación de imagen."""
-    w = word.strip().lower()
+    """
+    Convierte un concepto (palabra o frase) a un prompt hiperrealista para generación de imagen.
+    Salida determinista (sin IA), optimizada para Gemini/SDXL/Flux y pipelines 9:16 con espacio para subtítulos.
+    """
+    s = (word or "").strip()
+    if not s:
+        s = "a realistic startup office moment"
+
+    # Heurísticas simples (deterministas) para mantener coherencia sin LLM.
+    s_l = s.lower()
+    if any(k in s_l for k in ("caos", "overload", "sobrecarga", "estrés", "estres", "ansiedad", "overwhelmed")):
+        concept = "business chaos and overload in a startup office"
+        human_action = "trying to organize papers, laptop tasks, and phone notifications at a messy desk"
+        emotion = "overwhelmed and mentally exhausted"
+        objects_environment = "a cluttered desk with documents, open laptops showing analytics dashboards, sticky notes, coffee cups, and a buzzing smartphone"
+        lighting = "dramatic cinematic lighting with warm desk lamp mixed with cool monitor light"
+    elif any(k in s_l for k in ("datos", "data", "dashboard", "crm", "ventas", "metrics", "kpi", "analytics")):
+        concept = "a realistic data-driven decision moment in a modern startup"
+        human_action = "reviewing performance dashboards and making notes before taking action"
+        emotion = "focused and confident"
+        objects_environment = "a clean desk with a laptop showing charts (no readable text), a notebook, and a phone with abstract notification icons"
+        lighting = "soft cinematic lighting with natural window light and warm practical lights"
+    else:
+        concept = s
+        human_action = "speaking to camera while working, gesturing naturally as they explain a real business situation"
+        emotion = "engaged and persuasive"
+        objects_environment = "a realistic startup workspace with subtle storytelling props (laptop, notebook, coffee cup), leaving negative space for captions"
+        lighting = "soft cinematic lighting with natural window light mixed with warm practical lights"
+
+    return _hyperreal_asset_prompt(
+        concept=concept,
+        human_action=human_action,
+        emotion=emotion,
+        objects_environment=objects_environment,
+        lighting=lighting,
+    )
+
+
+def _hyperreal_asset_prompt(
+    *,
+    concept: str,
+    human_action: str,
+    emotion: str,
+    objects_environment: str,
+    lighting: str,
+) -> str:
+    """Template maestro (9:16, hiperrealista, negative space para captions)."""
     return (
-        f"Wide shot featuring {w}, clear subject and composition, soft professional lighting, "
-        f"cinematic style, 4k resolution, high detail, sharp focus, shallow depth of field, "
-        f"professional color grading, film quality. No text, no letters, no words, cinematic visual only."
+        "Vertical cinematic photography, 9:16 aspect ratio, ultra realistic professional photography.\n\n"
+        "SCENE:\n"
+        f"A realistic scene representing: {concept}.\n\n"
+        "ACTION:\n"
+        f"A real human actor is {human_action}, interacting naturally with the environment.\n\n"
+        "EMOTION:\n"
+        f"The person expresses {emotion}, visible in facial expression and body language.\n\n"
+        "ENVIRONMENT:\n"
+        f"The environment includes {objects_environment}.\n\n"
+        "STYLE:\n"
+        "Professional editorial photography, documentary realism, startup lifestyle photography.\n\n"
+        "CAMERA:\n"
+        "Shot on Sony A7R IV, 85mm lens, shallow depth of field, f/1.8.\n\n"
+        "LIGHTING:\n"
+        f"{lighting}.\n\n"
+        "REALISM:\n"
+        "Visible skin texture, natural imperfections, realistic hair strands, fabric texture, subtle film grain.\n\n"
+        "COLOR:\n"
+        "Warm cinematic tones, natural skin colors, high dynamic range.\n\n"
+        "COMPOSITION:\n"
+        "Vertical composition, subject centered, clean negative space for captions, environmental storytelling elements around them.\n\n"
+        "Extremely detailed, photorealistic, magazine-level photography. "
+        "This image must look like a real photograph taken by a professional photographer with real actors, not AI generated."
     )
 
 
@@ -250,6 +316,8 @@ def build_image_overlay_events(
             continue
         # Sincronización: asset adelantado ASSET_LEAD_SECONDS para que no aparezca tarde respecto al audio
         start = max(0.0, round(w.start - ASSET_LEAD_SECONDS, 2))
+        if idx == 0:
+            start = max(FIRST_ASSET_DELAY_SECONDS, start)
         end = round(w.end, 2)
         if end <= start:
             end = start + MIN_OVERLAY_DURATION
@@ -301,6 +369,8 @@ def build_image_overlay_events_from_phrases(
         if max_asset_count is not None and asset_index >= max_asset_count:
             continue
         start = max(0.0, round(start_phrase - ASSET_LEAD_SECONDS, 2))
+        if idx == 0:
+            start = max(FIRST_ASSET_DELAY_SECONDS, start)
         end = min(round(end_phrase, 2), start + MAX_ASSET_DISPLAY_SECONDS)
         if end <= start:
             end = start + MIN_OVERLAY_DURATION
