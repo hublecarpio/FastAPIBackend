@@ -106,42 +106,21 @@ def build_timeline_with_llm(
         styled_words=styled_words,
     )
 
-    # Prioridad: frases completas (contexto por segmento ~7s). Fallback: keywords.
-    phrase_windows = get_phrase_windows(words, duration)
-    use_phrases = bool(phrase_windows)
+    # Prioridad: keywords para que la imagen salga cuando se dice la palabra. Fallback: frases por ventana.
+    keyword_positions = get_keyword_positions(words)
+    max_images = min(math.ceil(duration / MAX_IMAGES_INTERVAL_SECONDS), MAX_IMAGES_ABSOLUTE)
+    use_keywords = bool(keyword_positions)
+    if use_keywords and len(keyword_positions) > max_images:
+        step = len(keyword_positions) / max_images
+        indices = [int(i * step) for i in range(max_images)]
+        keyword_positions = [keyword_positions[i] for i in indices]
 
-    if use_phrases:
-        phrases_json = [
-            {"phrase": phrase_text, "start": round(start_p, 2), "end": round(end_p, 2)}
-            for phrase_text, start_p, end_p in phrase_windows
-        ]
-        logger.info("Planner using %s phrases for duration %ss (contexto completo por frase)", len(phrase_windows), duration)
-        if use_style_transfer:
-            system_content = PLANNER_STYLE_TRANSFER_SYSTEM
-            user_content = PLANNER_STYLE_TRANSFER_USER_TEMPLATE.format(
-                words_json=json.dumps(phrases_json, ensure_ascii=False),
-                duration=duration,
-            )
-        else:
-            system_content = PLANNER_PHRASES_SYSTEM
-            user_content = PLANNER_PHRASES_USER_TEMPLATE.format(
-                phrases_json=json.dumps(phrases_json, ensure_ascii=False),
-                duration=duration,
-            )
-    else:
-        keyword_positions = get_keyword_positions(words)
-        if not keyword_positions:
-            return build_timeline(words, duration, **_timeline_fallback_kw)
-        max_images = min(math.ceil(duration / MAX_IMAGES_INTERVAL_SECONDS), MAX_IMAGES_ABSOLUTE)
-        if len(keyword_positions) > max_images:
-            step = len(keyword_positions) / max_images
-            indices = [int(i * step) for i in range(max_images)]
-            keyword_positions = [keyword_positions[i] for i in indices]
-        logger.info("Planner fallback: %s keywords for duration %ss", len(keyword_positions), duration)
+    if use_keywords:
         words_json = [
             {"word": w.word, "start": round(w.start, 2), "end": round(w.end, 2)}
             for _, w in keyword_positions
         ]
+        logger.info("Planner using %s keywords for duration %ss (imagen al decir la palabra)", len(keyword_positions), duration)
         if use_style_transfer:
             system_content = PLANNER_STYLE_TRANSFER_SYSTEM
             user_content = PLANNER_STYLE_TRANSFER_USER_TEMPLATE.format(
@@ -152,6 +131,27 @@ def build_timeline_with_llm(
             system_content = PLANNER_SYSTEM
             user_content = PLANNER_USER_TEMPLATE.format(
                 words_json=json.dumps(words_json, ensure_ascii=False),
+                duration=duration,
+            )
+    else:
+        phrase_windows = get_phrase_windows(words, duration)
+        if not phrase_windows:
+            return build_timeline(words, duration, **_timeline_fallback_kw)
+        phrases_json = [
+            {"phrase": phrase_text, "start": round(start_p, 2), "end": round(end_p, 2)}
+            for phrase_text, start_p, end_p in phrase_windows
+        ]
+        logger.info("Planner fallback: %s phrases for duration %ss", len(phrase_windows), duration)
+        if use_style_transfer:
+            system_content = PLANNER_STYLE_TRANSFER_SYSTEM
+            user_content = PLANNER_STYLE_TRANSFER_USER_TEMPLATE.format(
+                words_json=json.dumps(phrases_json, ensure_ascii=False),
+                duration=duration,
+            )
+        else:
+            system_content = PLANNER_PHRASES_SYSTEM
+            user_content = PLANNER_PHRASES_USER_TEMPLATE.format(
+                phrases_json=json.dumps(phrases_json, ensure_ascii=False),
                 duration=duration,
             )
 
@@ -189,13 +189,31 @@ def build_timeline_with_llm(
         except Exception:
             pass
 
-        expected_count = len(phrase_windows) if use_phrases else len(keyword_positions)
+        expected_count = len(keyword_positions) if use_keywords else len(phrase_windows)
         if len(raw_prompts) != expected_count:
             logger.warning("LLM devolvió %s prompts, se esperaban %s; usando heurísticas", len(raw_prompts), expected_count)
             return build_timeline(words, duration, **_timeline_fallback_kw)
 
+        phrase_windows = get_phrase_windows(words, duration) if not use_keywords else []
         asset_prompts = []
-        if use_phrases:
+        if use_keywords:
+            for i, (_, w) in enumerate(keyword_positions):
+                item = raw_prompts[i] if i < len(raw_prompts) else {}
+                start_val = round(w.start, 2)
+                end_val = round(w.end, 2)
+                if use_style_transfer:
+                    visual_concept = (item.get("visual_concept") or "").strip() or w.word
+                    fallback = _visual_concept_to_fallback_prompt(visual_concept)
+                    asset_prompts.append(AssetPrompt(prompt=fallback, start=start_val, end=end_val, visual_concept=visual_concept))
+                else:
+                    raw_prompt = (item.get("prompt") or "").strip()
+                    prompt_text = _sanitize_image_prompt(raw_prompt)
+                    if not prompt_text:
+                        prompt_text = _visual_concept_to_fallback_prompt(w.word)
+                    if "no text" not in prompt_text.lower():
+                        prompt_text = (prompt_text.rstrip(".") + "." + _RICH_FALLBACK_SUFFIX).strip()
+                    asset_prompts.append(AssetPrompt(prompt=prompt_text, start=start_val, end=end_val))
+        else:
             for i, (phrase_text, start_val, end_val) in enumerate(phrase_windows):
                 start_val = round(start_val, 2)
                 end_val = round(end_val, 2)
@@ -209,23 +227,6 @@ def build_timeline_with_llm(
                     prompt_text = _sanitize_image_prompt(raw_prompt)
                     if not prompt_text:
                         prompt_text = _visual_concept_to_fallback_prompt(phrase_text[:80])
-                    if "no text" not in prompt_text.lower():
-                        prompt_text = (prompt_text.rstrip(".") + "." + _RICH_FALLBACK_SUFFIX).strip()
-                    asset_prompts.append(AssetPrompt(prompt=prompt_text, start=start_val, end=end_val))
-        else:
-            for i, (_, w) in enumerate(keyword_positions):
-                item = raw_prompts[i] if i < len(raw_prompts) else {}
-                start_val = round(w.start, 2)
-                end_val = round(w.end, 2)
-                if use_style_transfer:
-                    visual_concept = (item.get("visual_concept") or "").strip() or w.word
-                    fallback = _visual_concept_to_fallback_prompt(visual_concept)
-                    asset_prompts.append(AssetPrompt(prompt=fallback, start=start_val, end=end_val, visual_concept=visual_concept))
-                else:
-                    raw_prompt = (item.get("prompt") or "").strip()
-                    prompt_text = _sanitize_image_prompt(raw_prompt)
-                    if not prompt_text:
-                        prompt_text = "Wide shot of a powerful visual metaphor, dramatic backlight, soft shadows, cinematic style, 4k high detail sharp focus, professional quality." + _RICH_FALLBACK_SUFFIX
                     if "no text" not in prompt_text.lower():
                         prompt_text = (prompt_text.rstrip(".") + "." + _RICH_FALLBACK_SUFFIX).strip()
                     asset_prompts.append(AssetPrompt(prompt=prompt_text, start=start_val, end=end_val))
@@ -249,7 +250,7 @@ def build_timeline_with_llm(
     if styled_words is not None:
         _subtitle_kw["styled_words"] = styled_words
     subtitle_events = build_subtitle_events(words, **_subtitle_kw)
-    image_events = build_image_overlay_events_from_phrases(phrase_windows, y=overlay_y) if use_phrases else build_image_overlay_events(keyword_positions, y=overlay_y)
+    image_events = build_image_overlay_events(keyword_positions, y=overlay_y) if use_keywords else build_image_overlay_events_from_phrases(phrase_windows, y=overlay_y)
     all_events = subtitle_events + image_events
     all_events.sort(key=lambda e: (e["start"], e.get("type", "")))
     timeline = TimelinePart(duration=duration, events=all_events)

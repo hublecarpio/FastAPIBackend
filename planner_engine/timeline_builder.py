@@ -21,7 +21,7 @@ from .heuristics import get_keyword_positions
 # Máximo 3 palabras por pantalla. Agrupación fija (sin random) para orden predecible.
 SUBTITLE_GROUP_MIN = 2
 SUBTITLE_GROUP_MAX = 3
-SUBTITLE_GROUP_SIZE = 2  # Fijo: 2 palabras por evento (determinista, no IA).
+SUBTITLE_GROUP_SIZE = 3  # Fijo: hasta 3 palabras por evento (alineado con voz, centradas).
 MAX_SUBTITLE_CHARS = 15
 
 # Ventana de tiempo por "frase" para assets (10 s → 12 transiciones en 120 s).
@@ -76,8 +76,8 @@ def build_subtitle_events(
     styled_words: Optional[List[dict]] = None,
 ) -> List[dict]:
     """
-    Agrupación implacable: máximo 3 palabras por pantalla (techo rígido).
-    El primer evento empieza en t=0 para que el primer frame del video muestre avatar + subtítulo.
+    Agrupación: hasta 3 palabras por pantalla (SUBTITLE_GROUP_SIZE), centradas.
+    start_event = primera palabra del grupo para que los \\kf coincidan con la voz.
     Matemática estricta del karaoke: por cada palabra, duracion_cs = round((word.end - word.start) * 100).
     String ASS estricto: {\\kf[duracion_cs]}[palabra] . End = última palabra end.
     Si el texto se corta por límite de caracteres, se fuerza nuevo evento (no encimar).
@@ -117,11 +117,9 @@ def build_subtitle_events(
         # ASS: {\kf duracion_cs} = centésimas de segundo que esa palabra permanece resaltada (exacto con cada palabra)
         text = " ".join("{\\kf%d}%s" % (dcs, word) for dcs, word in text_parts)
         visible = " ".join(p[1] for p in text_parts)
-        # Primer evento: start=0 para que el primer frame muestre avatar + subtítulo. Resto: start de primera palabra.
+        # Start al inicio real de la primera palabra para que \kf coincida con la voz (sync exacto).
         start_event = round(first.start, 2)
-        if not events:
-            start_event = 0.0
-        else:
+        if events:
             prev_end_karaoke = events[-1]["start"] + events[-1]["total_cs"] / 100.0
             start_event = max(start_event, round(prev_end_karaoke, 2))
         end_event = round(last.end, 2)
@@ -175,26 +173,51 @@ def build_subtitle_events(
 def word_to_prompt(word: str) -> str:
     """
     Convierte un concepto (palabra o frase) a un prompt hiperrealista para generación de imagen.
-    Salida determinista (sin IA), optimizada para Gemini/SDXL/Flux y pipelines 9:16 con espacio para subtítulos.
+    Salida determinista (sin IA). La imagen debe cuadrar con la palabra (ej. detonación→explosión, caos→papeles/escritorio).
     """
     s = (word or "").strip()
     if not s:
         s = "a realistic startup office moment"
 
-    # Heurísticas simples (deterministas) para mantener coherencia sin LLM.
     s_l = s.lower()
-    if any(k in s_l for k in ("caos", "overload", "sobrecarga", "estrés", "estres", "ansiedad", "overwhelmed")):
+    # Detonación / explosión → toma de explosión o impacto dramático (sin persona en plano)
+    if any(k in s_l for k in ("detonación", "detonacion", "explosión", "explosion", "blast", "burst", "estallido", "impacto fuerte")):
+        return _hyperreal_asset_prompt(
+            concept="dramatic explosion or powerful impact moment, cinematic action",
+            human_action="",
+            emotion="",
+            objects_environment="explosion burst or shockwave, debris, dramatic smoke and light, no people in frame, cinematic disaster or action moment",
+            lighting="high contrast, fire and smoke light, dramatic cinematic lighting",
+            scene_only=True,
+        )
+    # Caos empresarial / caos → papeles, escritorio desordenado
+    elif any(k in s_l for k in ("caos", "overload", "sobrecarga", "estrés", "estres", "ansiedad", "overwhelmed", "desorden")):
         concept = "business chaos and overload in a startup office"
         human_action = "trying to organize papers, laptop tasks, and phone notifications at a messy desk"
         emotion = "overwhelmed and mentally exhausted"
-        objects_environment = "a cluttered desk with documents, open laptops showing analytics dashboards, sticky notes, coffee cups, and a buzzing smartphone"
+        objects_environment = "a cluttered desk with scattered documents, papers, open laptops, sticky notes, coffee cups, and a buzzing smartphone"
         lighting = "dramatic cinematic lighting with warm desk lamp mixed with cool monitor light"
+    # Datos / dashboard / métricas
     elif any(k in s_l for k in ("datos", "data", "dashboard", "crm", "ventas", "metrics", "kpi", "analytics")):
         concept = "a realistic data-driven decision moment in a modern startup"
         human_action = "reviewing performance dashboards and making notes before taking action"
         emotion = "focused and confident"
         objects_environment = "a clean desk with a laptop showing charts (no readable text), a notebook, and a phone with abstract notification icons"
         lighting = "soft cinematic lighting with natural window light and warm practical lights"
+    # Crisis / colapso / fallo
+    elif any(k in s_l for k in ("crisis", "colapso", "fallo", "failure", "error", "quiebra", "derrumbe")):
+        concept = "business crisis or collapse moment, tension and uncertainty"
+        human_action = "person with head in hands or staring at screen in disbelief"
+        emotion = "stressed, worried, defeated"
+        objects_environment = "messy desk, red charts on screen, scattered papers, dim office"
+        lighting = "cold monitor light, minimal warm light, tense atmosphere"
+    # Crecimiento / éxito / logro
+    elif any(k in s_l for k in ("crecimiento", "growth", "éxito", "exito", "success", "logro", "triunfo", "victoria")):
+        concept = "success and growth moment in a modern business"
+        human_action = "celebrating or confidently presenting results"
+        emotion = "confident, satisfied, triumphant"
+        objects_environment = "clean office, upward charts on screen, team high-five or confident pose"
+        lighting = "warm natural light, positive and bright atmosphere"
     else:
         concept = s
         human_action = "speaking to camera while working, gesturing naturally as they explain a real business situation"
@@ -208,6 +231,7 @@ def word_to_prompt(word: str) -> str:
         emotion=emotion,
         objects_environment=objects_environment,
         lighting=lighting,
+        scene_only=False,
     )
 
 
@@ -218,8 +242,30 @@ def _hyperreal_asset_prompt(
     emotion: str,
     objects_environment: str,
     lighting: str,
+    scene_only: bool = False,
 ) -> str:
-    """Template maestro (9:16, hiperrealista, negative space para captions)."""
+    """Template maestro (9:16, hiperrealista). scene_only=True para escenas sin persona (ej. explosión)."""
+    if scene_only:
+        return (
+            "Vertical cinematic photography, 9:16 aspect ratio, ultra realistic professional photography.\n\n"
+            "SCENE:\n"
+            f"A realistic scene representing: {concept}.\n\n"
+            "ENVIRONMENT:\n"
+            f"The scene shows {objects_environment}.\n\n"
+            "STYLE:\n"
+            "Cinematic action or disaster photography, no people in frame, photorealistic.\n\n"
+            "CAMERA:\n"
+            "Shot on Sony A7R IV, 85mm lens, shallow depth of field, f/1.8.\n\n"
+            "LIGHTING:\n"
+            f"{lighting}.\n\n"
+            "REALISM:\n"
+            "Photorealistic, film-quality, dramatic detail.\n\n"
+            "COLOR:\n"
+            "High dynamic range, cinematic color grading.\n\n"
+            "COMPOSITION:\n"
+            "Vertical composition, clean negative space for captions.\n\n"
+            "Extremely detailed, photorealistic. This image must look like a real photograph, not AI generated."
+        )
     return (
         "Vertical cinematic photography, 9:16 aspect ratio, ultra realistic professional photography.\n\n"
         "SCENE:\n"
@@ -465,22 +511,26 @@ def build_timeline(
     if not words:
         return [], TimelinePart(duration=duration, events=[])
 
-    # Prioridad: frases por ventana de tiempo (contexto completo, idea principal). Fallback: keywords.
-    phrase_windows = get_phrase_windows(words, duration)
-    if phrase_windows:
-        logger.info("Planner using %s phrase windows for duration %ss (contexto por frase)", len(phrase_windows), duration)
-        asset_prompts = build_asset_prompts_from_phrases(phrase_windows)
-        image_events = build_image_overlay_events_from_phrases(phrase_windows, y=overlay_y)
-    else:
-        keyword_positions = get_keyword_positions(words)
-        max_images = min(math.ceil(duration / MAX_IMAGES_INTERVAL_SECONDS), MAX_IMAGES_ABSOLUTE)
+    # Prioridad: keywords para que la imagen salga cuando se dice la palabra clave. Fallback: ventanas de frase.
+    keyword_positions = get_keyword_positions(words)
+    max_images = min(math.ceil(duration / MAX_IMAGES_INTERVAL_SECONDS), MAX_IMAGES_ABSOLUTE)
+    if keyword_positions:
         if len(keyword_positions) > max_images:
             step = len(keyword_positions) / max_images
             indices = [int(i * step) for i in range(max_images)]
             keyword_positions = [keyword_positions[i] for i in indices]
-        logger.info("Planner fallback: %s keywords for duration %ss", len(keyword_positions), duration)
+        logger.info("Planner using %s keywords for duration %ss (imagen al decir la palabra)", len(keyword_positions), duration)
         asset_prompts = build_asset_prompts(keyword_positions)
         image_events = build_image_overlay_events(keyword_positions, y=overlay_y)
+    else:
+        phrase_windows = get_phrase_windows(words, duration)
+        if phrase_windows:
+            logger.info("Planner fallback: %s phrase windows for duration %ss", len(phrase_windows), duration)
+            asset_prompts = build_asset_prompts_from_phrases(phrase_windows)
+            image_events = build_image_overlay_events_from_phrases(phrase_windows, y=overlay_y)
+        else:
+            asset_prompts = []
+            image_events = []
 
     subtitle_kw = {"y": subtitle_y, "font_family": subtitle_font_family}
     if subtitle_font_size is not None:
