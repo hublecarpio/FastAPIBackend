@@ -104,3 +104,4 @@ class RenderRequest(BaseModel):
     timeline: TimelineRequest = Field(..., description="Timeline con eventos")
     output_name: Optional[str] = Field(None, description="Nombre personalizado del output (sin extensión)")
     job_id: Optional[str] = Field(None, description="ID del job para subir resultado a MinIO final/{job_id}/video.mp4")
+    background_music_url: Optional[HttpUrl] = Field(None, description="URL de música de fondo (opcional, se mezcla al 7% con la voz)")

@@ -11,6 +11,8 @@ services:
     environment:
       - PYTHONUNBUFFERED=1
       - OPENAI_API_KEY=${OPENAI_API_KEY}
+      # Música de fondo (Suno): opcional. Si está definido, se genera una pista instrumental y se mezcla al 7% con la voz.
+      - SUNO_API_KEY=${SUNO_API_KEY}
       # Timeout FFmpeg (segundos). 1200 = 20 min para videos con muchos overlays/subtítulos.
       - EVENT_RENDER_FFMPEG_TIMEOUT=${EVENT_RENDER_FFMPEG_TIMEOUT:-1200}
     volumes:

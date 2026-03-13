@@ -20,6 +20,8 @@ Lanza un job de render completo (TTS, karaoke, HeyGen, planner, assets, event re
 | `styled_words` | array | No | Lista de `{ "word": string, "style": "highlight" \| "impact" \| "script" }` para aplicar estilos por palabra en los subtítulos (ASS). Si se omite (y también `script_marked`), el sistema **detecta automáticamente** palabras a resaltar (LLM si hay OPENAI_API_KEY, si no heurística). |
 | `script_marked` | string | No | Guion con etiquetas de estilo. Si se envía, se parsea y se obtienen `script` (texto plano) y `styled_words` antes de TTS/karaoke. Etiquetas: `[highlight]...[/highlight]`, `[impact]...[/impact]`, `[script]...[/script]`. Si se usa, no es necesario enviar `script` ni `styled_words` por separado para esas palabras. |
 
+**Música de fondo (Suno):** Si en el servidor está definida la variable de entorno `SUNO_API_KEY`, el pipeline genera automáticamente una pista instrumental con Suno y la mezcla al 7% con la voz en el video final. No hace falta enviar ningún campo extra en el request; la duración se deduce del guion/overlays.
+
 #### Objeto `subtitle_style` (todos los campos opcionales)
 
 Solo se envían los campos que quieras personalizar. El resto usa los defaults del endpoint de karaoke.

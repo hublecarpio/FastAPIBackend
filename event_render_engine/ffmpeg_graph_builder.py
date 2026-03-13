@@ -37,16 +37,24 @@ ASS_STYLE_SCRIPT_FONT = "DejaVu Serif"  # Fuente distinta para "script"
 class FFmpegGraphBuilder:
     """Construye comandos filter_complex para FFmpeg basados en timeline"""
 
-    def __init__(self, base_video_path: str, audio_path: Optional[str] = None):
+    def __init__(
+        self,
+        base_video_path: str,
+        audio_path: Optional[str] = None,
+        background_audio_path: Optional[str] = None,
+    ):
         self.base_video_path = base_video_path
         self.audio_path = audio_path
+        self.background_audio_path = background_audio_path
         self.filter_chains = []
         self.stream_count = 0
         self._video_w, self._video_h = 720, 1280  # fallback HeyGen; se actualiza con ffprobe
-        # Orden de inputs: [video_base, audio?, imagen1, imagen2, ...]
+        # Orden de inputs: [video_base, audio_voz?, background_music?, imagen1, imagen2, ...]
         self.input_paths: List[str] = [base_video_path]
         if audio_path:
             self.input_paths.append(audio_path)
+        if background_audio_path:
+            self.input_paths.append(background_audio_path)
         self.input_count = len(self.input_paths)
 
     def _get_video_dimensions(self) -> Tuple[int, int]:
@@ -524,16 +532,28 @@ class FFmpegGraphBuilder:
     def build_ffmpeg_command(self, timeline: TimelineRequest, output_path: str) -> Tuple[List[str], List[str]]:
         """
         Construye el comando FFmpeg completo. Incluye todos los -i (video, audio, imágenes).
+        Si hay background_audio_path, mezcla voz (100%) + música de fondo (7%), recortada a timeline.duration.
         Retorna: (args_list, temp_files_list)
         """
         filter_complex, output_stream, temp_files = self.build_complete_graph(timeline)
 
-        # Todos los inputs en orden: video, audio?, imágenes
+        # Todos los inputs en orden: video, audio_voz?, background?, imágenes
         args = ["ffmpeg", "-y"]
         for p in self.input_paths:
             args.extend(["-i", p])
 
-        audio_map_arg = "1:a" if self.audio_path else "0:a"
+        duration_sec = getattr(timeline, "duration", None) or 0.0
+        if self.background_audio_path and self.audio_path and duration_sec > 0:
+            # Inputs: 0=video, 1=voz, 2=background. Mezcla: voz 100% + background 7%, duración = voz (first).
+            audio_filter = (
+                f"[1:a]volume=1[vo];[2:a]atrim=0:{duration_sec:.2f},volume=0.07[bg];"
+                "[vo][bg]amix=inputs=2:duration=first[a]"
+            )
+            filter_complex = filter_complex + ";" + audio_filter
+            audio_map_arg = "[a]"
+        else:
+            audio_map_arg = "1:a" if self.audio_path else "0:a"
+
         args.extend([
             "-filter_complex", filter_complex,
             "-map", output_stream,

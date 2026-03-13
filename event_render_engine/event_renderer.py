@@ -90,6 +90,15 @@ class EventRenderer:
                 audio_path = session_dir / f"audio{audio_ext}"
                 _download_file(str(request.audio_url), audio_path, timeout=60)
 
+            # 2b) Descargar música de fondo opcional (Suno; se mezcla al 7% con la voz)
+            background_audio_path: Optional[Path] = None
+            if request.background_music_url:
+                bg_ext = _extension_from_url(str(request.background_music_url))
+                if bg_ext not in (".mp3", ".m4a", ".wav", ".aac", ".ogg"):
+                    bg_ext = ".mp3"
+                background_audio_path = session_dir / f"background_music{bg_ext}"
+                _download_file(str(request.background_music_url), background_audio_path, timeout=60)
+
             # 3) Descargar assets (imágenes para overlays)
             asset_urls = request.asset_urls or []
             asset_paths: List[Path] = []
@@ -135,6 +144,7 @@ class EventRenderer:
             builder = FFmpegGraphBuilder(
                 base_video_path=str(base_video_path),
                 audio_path=str(audio_path) if audio_path else None,
+                background_audio_path=str(background_audio_path) if background_audio_path else None,
             )
             ffmpeg_args, ass_temp_files = builder.build_ffmpeg_command(
                 timeline=resolved_timeline,

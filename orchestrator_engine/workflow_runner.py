@@ -3,6 +3,7 @@ Motor del pipeline de orquestacion. Ejecuta run_workflow en background y actuali
 """
 
 import logging
+import os
 import subprocess
 import tempfile
 import time
@@ -14,6 +15,7 @@ from urllib.parse import urlparse
 import requests
 
 from .config import get_config
+from .suno_client import poll_background_music_url, start_background_music
 from .job_manager import JobStatus, get_job, update_job
 from .models import OrchestrateRenderRequest
 from .auto_style_words import detect_styled_words
@@ -290,6 +292,15 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                     raise RuntimeError("Karaoke no devolvio overlays")
                 _merge_payload(job_id, payload, overlays=overlays)
 
+            # STEP 3.5 — Suno música de fondo (opcional): lanzar generación para tener URL antes del render.
+            suno_key = os.environ.get("SUNO_API_KEY", "").strip()
+            if suno_key and not payload.get("suno_task_id"):
+                duration_sec = max((o.get("end") or 0) for o in overlays) if overlays else 0
+                if duration_sec > 0:
+                    task_id = start_background_music(suno_key, duration_sec)
+                    if task_id:
+                        _merge_payload(job_id, payload, suno_task_id=task_id)
+
             # STEP 4 — Split audio. Idempotente: si ya hay segment_urls, skip.
             if payload.get("segment_urls"):
                 segment_audio_urls = payload["segment_urls"]
@@ -489,6 +500,13 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
             final_url = job_now["result_url"]
             logger.info("Skip rendering_final (result_url ya en job): %s", job_id)
         else:
+            # Si hay Suno en curso, esperar URL de música de fondo antes de render.
+            _suno_key = os.environ.get("SUNO_API_KEY", "").strip()
+            if payload.get("suno_task_id") and not payload.get("suno_audio_url") and _suno_key:
+                update_job(job_id, current_step="waiting_background_music", progress=82)
+                suno_url = poll_background_music_url(_suno_key, payload["suno_task_id"])
+                if suno_url:
+                    _merge_payload(job_id, payload, suno_audio_url=suno_url)
             if filter_timeline_to_asset_count is not None:
                 timeline = filter_timeline_to_asset_count(timeline, len(asset_urls))
             render_body = {
@@ -498,6 +516,8 @@ def run_workflow(job_id: str, request: OrchestrateRenderRequest, resume: bool = 
                 "timeline": timeline,
                 "job_id": job_id,
             }
+            if payload.get("suno_audio_url"):
+                render_body["background_music_url"] = payload["suno_audio_url"]
             render_resp = _step(
                 "rendering_final",
                 85,
